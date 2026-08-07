@@ -74,12 +74,17 @@ class Activity:
 
     overtime_minutes: int = 0
 
+    planned_minutes: int = 0
+
     notes: str = ""
 
     # ------------------------------------------------------
 
     @property
     def planned_seconds(self):
+
+        if self.planned_minutes:
+            return self.planned_minutes * 60
 
         start = datetime.strptime(
             self.planned_start,
@@ -98,13 +103,6 @@ class Activity:
     # ------------------------------------------------------
 
     @property
-    def planned_minutes(self):
-
-        return self.planned_seconds // 60
-
-    # ------------------------------------------------------
-
-    @property
     def completion(self):
 
         if self.planned_seconds == 0:
@@ -117,17 +115,6 @@ class Activity:
                 / self.planned_seconds
                 * 100
             ),
-        )
-
-    # ------------------------------------------------------
-
-    @property
-    def remaining_seconds(self):
-
-        return max(
-            0,
-            self.planned_seconds
-            - self.actual_seconds,
         )
 
     # ------------------------------------------------------
@@ -167,7 +154,28 @@ class Activity:
     def to_dict(self):
 
         return asdict(self)
-    # ==========================================================
+
+
+# Field names this build of Activity understands. Used to
+# filter incoming JSON so that old data files never crash
+# on unknown keys, and old fields simply vanish gracefully
+# when a schema evolves. This is what should have guarded
+# against the earlier "unexpected keyword argument" crash.
+_ACTIVITY_FIELDS = set(Activity.__dataclass_fields__.keys())
+
+
+def _activity_from_dict(item: dict) -> Activity:
+
+    filtered = {
+        key: value
+        for key, value in item.items()
+        if key in _ACTIVITY_FIELDS
+    }
+
+    return Activity(**filtered)
+
+
+# ==========================================================
 # DAY CONTROLLER
 # ==========================================================
 
@@ -197,14 +205,11 @@ class DayController:
         if data and data.get("day") == self.day:
 
             self.activities = [
-
-                Activity(**item)
-
+                _activity_from_dict(item)
                 for item in data.get(
                     "activities",
                     [],
                 )
-
             ]
 
             self.football_prompted = data.get(
@@ -213,6 +218,10 @@ class DayController:
             )
 
             return
+
+        if data and data.get("day"):
+
+            self._archive_day(data)
 
         self.activities = [
 
@@ -232,7 +241,71 @@ class DayController:
 
         ]
 
+        self.football_prompted = False
+
         self.save()
+
+    # ------------------------------------------------------
+
+    def _archive_day(self, data):
+        """
+        Preserves a summary of the day that is about to be
+        replaced. Best-effort: a history write failure must
+        never prevent today's dashboard from loading.
+        """
+
+        try:
+
+            activities = [
+                _activity_from_dict(item)
+                for item in data.get("activities", [])
+            ]
+
+            elapsed = lambda activity: activity.actual_seconds
+
+            summary = {
+                "day": data.get("day"),
+                "football_prompted": data.get(
+                    "football_prompted",
+                    False,
+                ),
+                "completion_percent": completion_percent(
+                    activities,
+                    elapsed,
+                ),
+                "planned_seconds": planned_seconds(
+                    activities
+                ),
+                "completed_seconds": completed_seconds(
+                    activities,
+                    elapsed,
+                ),
+                "activities": [
+                    {
+                        "name": activity.name,
+                        "status": activity.status,
+                        "actual_seconds": activity.actual_seconds,
+                        "planned_seconds": activity.planned_seconds,
+                    }
+                    for activity in activities
+                ],
+            }
+
+            self.store.append_history(summary)
+
+        except Exception:
+
+            pass
+
+    # ------------------------------------------------------
+
+    def history(self):
+        """
+        Past days, oldest first. Safe to call even if no
+        history file exists yet.
+        """
+
+        return self.store.load_history()
 
     # ------------------------------------------------------
 
@@ -434,7 +507,8 @@ class DayController:
             self.activities,
             self.elapsed_seconds,
         )
-        # ------------------------------------------------------
+
+    # ------------------------------------------------------
     # SESSION ENGINE
     # ------------------------------------------------------
 
@@ -679,87 +753,40 @@ class DayController:
             )
 
         )
-        # ------------------------------------------------------
-    # SESSION ENGINE
+
+    # ------------------------------------------------------
+    # ACTIVITY MANAGEMENT
     # ------------------------------------------------------
 
-    def start(self, activity_id):
+    def cancel(self, activity_id):
 
         activity = self.activity(activity_id)
 
-        if activity is None:
-            return
-
-        if activity.cancelled:
+        if activity is None or activity.cancelled:
             return
 
         self._remember()
 
-        running = self.running()
+        if activity.running:
+            self._finish_session(activity)
 
-        if running and running.id != activity.id:
-
-            self.pause(running.id)
-
-        if activity.actual_start is None:
-
-            activity.actual_start = datetime.now().isoformat(
-                timespec="seconds"
-            )
-
-            scheduled = self._today_time(
-                activity.planned_start
-            )
-
-            activity.delay_minutes = max(
-
-                0,
-
-                int(
-                    (
-                        datetime.now()
-                        - scheduled
-                    ).total_seconds()
-                    // 60
-                )
-
-            )
-
-        activity.session_base_seconds = activity.actual_seconds
-
-        activity.active_started_at = datetime.now().isoformat(
-            timespec="seconds"
-        )
-
-        current = self.current()
-
-        if current and current.id == activity.id:
-
-            activity.session_kind = "scheduled"
-
-        else:
-
-            activity.session_kind = "recovery"
-
-        activity.status = "running"
+        activity.status = "cancelled"
 
         self.save()
 
     # ------------------------------------------------------
 
-    def pause(self, activity_id):
+    def restore(self, activity_id):
 
         activity = self.activity(activity_id)
 
         if activity is None:
             return
 
-        if activity.status != "running":
+        if not activity.cancelled:
             return
 
         self._remember()
-
-        self._finish_session(activity)
 
         activity.status = "planned"
 
@@ -767,160 +794,241 @@ class DayController:
 
     # ------------------------------------------------------
 
-    def end(self, activity_id):
+    def set_notes(self, activity_id, text):
 
         activity = self.activity(activity_id)
 
         if activity is None:
             return
 
-        if activity.status != "running":
-            return
-
         self._remember()
 
-        self._finish_session(activity)
-
-        activity.status = "completed"
+        activity.notes = text
 
         self.save()
 
     # ------------------------------------------------------
 
-    def skip(self, activity_id):
+    def undo(self):
 
-        activity = self.activity(activity_id)
+        if not self._undo_stack:
+            return False
 
-        if activity is None:
-            return
+        snapshot = json.loads(
+            self._undo_stack.pop()
+        )
 
-        if activity.cancelled:
-            return
+        self.activities = [
 
-        self._remember()
+            Activity(**item)
 
-        activity.status = "skipped"
+            for item in snapshot["activities"]
+
+        ]
+
+        self.football_prompted = snapshot[
+            "football_prompted"
+        ]
 
         self.save()
 
+        return True
+
+    # ------------------------------------------------------
+    # FOOTBALL DECISION
     # ------------------------------------------------------
 
-    def elapsed_seconds(self, activity):
+    def football_recommendation(self):
 
-        if (
-
-            activity.running
-
-            and activity.active_started_at
-
-        ):
-
-            return (
-
-                activity.session_base_seconds
-
-                +
-
-                max(
-
-                    0,
-
-                    int(
-
-                        (
-
-                            datetime.now()
-
-                            -
-
-                            datetime.fromisoformat(
-
-                                activity.active_started_at
-
-                            )
-
-                        ).total_seconds()
-
-                    )
-
-                )
-
-            )
-
-        return activity.actual_seconds
+        return (
+            "Football"
+            if self.daily_completion() >= 80
+            else "Deep Work"
+        )
 
     # ------------------------------------------------------
 
-    def remaining_seconds(self, activity):
+    def should_prompt_football(self):
 
-        if activity.running:
+        football = next(
 
-            if activity.session_kind == "scheduled":
+            (
 
-                return max(
+                activity
 
-                    0,
+                for activity in self.activities
 
-                    int(
+                if (
 
-                        (
+                    activity.name.lower() == "football"
 
-                            self._today_time(
-                                activity.planned_end
-                            )
+                    and
 
-                            -
-
-                            datetime.now()
-
-                        ).total_seconds()
-
-                    )
+                    not activity.cancelled
 
                 )
 
-        return max(
+            ),
 
-            0,
+            None,
 
-            activity.planned_seconds
+        )
 
-            -
+        if football is None:
+            return False
 
-            self.elapsed_seconds(activity)
+        return (
+
+            not self.football_prompted
+
+            and
+
+            datetime.now().strftime("%H:%M")
+
+            >=
+
+            football.planned_start
 
         )
 
     # ------------------------------------------------------
 
-    def overtime_seconds(self, activity):
+    def resolve_football(self, play):
 
-        if not activity.running:
+        self.football_prompted = True
 
-            return activity.overtime_minutes * 60
+        if not play:
 
-        if activity.session_kind != "scheduled":
-
-            return 0
-
-        return max(
-
-            0,
-
-            int(
+            football = next(
 
                 (
 
-                    datetime.now()
+                    activity
 
-                    -
+                    for activity in self.activities
 
-                    self._today_time(
-                        activity.planned_end
-                    )
+                    if activity.name.lower() == "football"
 
-                ).total_seconds()
+                ),
+
+                None,
 
             )
+
+            if football:
+
+                self.cancel(football.id)
+
+        self.save()
+
+    # ------------------------------------------------------
+    # INTERNAL HELPERS
+    # ------------------------------------------------------
+
+    def _finish_session(self, activity):
+
+        total = self.elapsed_seconds(activity)
+
+        gained = max(
+
+            0,
+
+            total - activity.session_base_seconds
+
+        )
+
+        activity.actual_seconds = total
+
+        if activity.session_kind == "scheduled":
+
+            activity.scheduled_seconds += gained
+
+        else:
+
+            activity.recovery_seconds += gained
+
+        activity.actual_finish = datetime.now().isoformat(
+            timespec="seconds"
+        )
+
+        activity.overtime_minutes = max(
+
+            activity.overtime_minutes,
+
+            max(
+
+                0,
+
+                int(
+
+                    (
+
+                        datetime.now()
+
+                        -
+
+                        self._today_time(
+                            activity.planned_end
+                        )
+
+                    ).total_seconds()
+
+                    // 60
+
+                ),
+
+            ),
+
+        )
+
+        activity.active_started_at = None
+
+        activity.session_kind = None
+
+    # ------------------------------------------------------
+
+    def _remember(self):
+
+        snapshot = {
+
+            "activities": [
+
+                asdict(activity)
+
+                for activity in self.activities
+
+            ],
+
+            "football_prompted": self.football_prompted,
+
+        }
+
+        self._undo_stack.append(
+
+            json.dumps(snapshot)
+
+        )
+
+        self._undo_stack = self._undo_stack[-20:]
+
+    # ------------------------------------------------------
+
+    @staticmethod
+    def _today_time(clock):
+
+        now = datetime.now()
+
+        parsed = datetime.strptime(
+            clock,
+            "%H:%M",
+        )
+
+        return parsed.replace(
+
+            year=now.year,
+
+            month=now.month,
+
+            day=now.day,
 
         )

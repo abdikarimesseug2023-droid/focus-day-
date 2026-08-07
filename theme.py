@@ -48,6 +48,8 @@ DISPLAY = ("Helvetica", 40, "bold")
 
 BIG_TIME = ("Helvetica", 44, "bold")
 
+BIG_NUMBER = ("Helvetica", 40, "bold")
+
 MISSION_FONT = ("Helvetica", 30, "bold")
 
 TITLE_FONT = ("Helvetica", 24, "bold")

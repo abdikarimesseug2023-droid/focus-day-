@@ -1,7 +1,17 @@
 import customtkinter as ctk
 from datetime import datetime
 
-from cards import CancelledActivitiesCard, ClockCard, CurrentCard, DailyGoalsCard, FocusTimerCard, InsightCard, NextCard, ProgressCard, TimelineCard
+from cards import (
+    CancelledActivitiesCard,
+    ClockCard,
+    MissionCard,
+    DailyGoalsCard,
+    FocusTimerCard,
+    InsightCard,
+    NextCard,
+    ProgressCard,
+    TimelineCard,
+)
 from dialogs import ask_football
 from state import DayController
 from focus_timer import FocusTimer
@@ -44,7 +54,7 @@ class Dashboard(ctk.CTk):
         self.timeline_card = self.card(1, 2, rowspan=2)
         TimelineCard(self.timeline_card, self.controller)
         NextCard(self.card(1, 3), self.controller)
-        CurrentCard(self.card(2, 1), self.controller)
+        MissionCard(self.card(2, 1), self.controller)
         DailyGoalsCard(self.card(2, 3), self.controller)
         FocusTimerCard(self.card(3, 1), self.focus_timer)
         ProgressCard(self.card(3, 2), self.controller, detailed=True)

@@ -127,7 +127,18 @@ class MissionCard:
         )
 
         self.countdown.pack(
-            pady=(0, 18)
+            pady=(0, 6)
+        )
+
+        self.overtime_label = ctk.CTkLabel(
+            parent,
+            text="",
+            font=SMALL,
+            text_color=RED,
+        )
+
+        self.overtime_label.pack(
+            pady=(0, 12)
         )
 
         self.progress = MissionProgress(
@@ -150,17 +161,37 @@ class MissionCard:
             pady=(10, 15)
         )
 
-        self.action = MissionButton(
+        self.action_row = ctk.CTkFrame(
             parent,
+            fg_color="transparent",
+        )
+
+        self.action_row.pack(
+            padx=30,
+            fill="x",
+            pady=(0, 18),
+        )
+
+        self.action = MissionButton(
+            self.action_row,
             "Start Session",
             self.action_pressed
         )
 
         self.action.pack(
-            padx=30,
+            side="left",
+            expand=True,
             fill="x",
-            pady=(0, 18)
         )
+
+        self.pause_button = MissionButton(
+            self.action_row,
+            "Pause",
+            self.pause_pressed,
+        )
+
+        # Only shown while a session is actually running.
+        self.pause_visible = False
 
         self.activity = None
 
@@ -187,6 +218,44 @@ class MissionCard:
 
         self.refresh()
 
+    def pause_pressed(self):
+
+        if self.activity is None:
+            return
+
+        self.controller.pause(
+            self.activity.id
+        )
+
+        self.refresh()
+
+    def _set_pause_visible(self, visible):
+
+        if visible and not self.pause_visible:
+
+            self.action.pack_configure(
+                padx=(0, 6)
+            )
+
+            self.pause_button.pack(
+                side="left",
+                expand=True,
+                fill="x",
+                padx=(6, 0),
+            )
+
+            self.pause_visible = True
+
+        elif not visible and self.pause_visible:
+
+            self.pause_button.pack_forget()
+
+            self.action.pack_configure(
+                padx=0
+            )
+
+            self.pause_visible = False
+
     def refresh(self):
 
         self.controller.refresh()
@@ -205,17 +274,31 @@ class MissionCard:
 
             self.countdown.set(0)
 
+            self.countdown.configure(
+                text_color=TEXT
+            )
+
+            self.overtime_label.configure(
+                text=""
+            )
+
             self.progress.set(0)
 
             self.percent.configure(
                 text=""
             )
 
+            self._set_pause_visible(False)
+
             self.action.configure(
                 state="disabled"
             )
 
         else:
+
+            self.action.configure(
+                state="normal"
+            )
 
             self.name.configure(
                 text=self.activity.name
@@ -233,6 +316,30 @@ class MissionCard:
                 remaining
             )
 
+            overtime = self.controller.overtime_seconds(
+                self.activity
+            )
+
+            if overtime > 0:
+
+                self.countdown.configure(
+                    text_color=RED
+                )
+
+                self.overtime_label.configure(
+                    text=f"+{overtime // 60} min over"
+                )
+
+            else:
+
+                self.countdown.configure(
+                    text_color=TEXT
+                )
+
+                self.overtime_label.configure(
+                    text=""
+                )
+
             progress = self.activity.completion
 
             self.progress.set(
@@ -243,7 +350,11 @@ class MissionCard:
                 text=f"{progress}% Complete"
             )
 
-            if self.activity.status == "running":
+            is_running = self.activity.status == "running"
+
+            self._set_pause_visible(is_running)
+
+            if is_running:
 
                 self.action.configure(
                     text="End Session"
@@ -259,7 +370,9 @@ class MissionCard:
             UI_REFRESH,
             self.refresh
         )
-     # ==========================================================
+
+
+# ==========================================================
 # TIMELINE ROW
 # ==========================================================
 
@@ -315,6 +428,20 @@ class TimelineRow(ctk.CTkFrame):
             sticky="ew",
         )
 
+        self.note_marker = ctk.CTkLabel(
+            self,
+            text="📝" if activity.notes else "",
+            font=SMALL,
+            text_color=SUBTEXT,
+            width=18,
+        )
+
+        self.note_marker.grid(
+            row=0,
+            column=2,
+            padx=(0, 4),
+        )
+
         self.status = StatusPill(
             self,
             activity.status,
@@ -322,7 +449,7 @@ class TimelineRow(ctk.CTkFrame):
 
         self.status.grid(
             row=0,
-            column=2,
+            column=3,
             padx=10,
         )
 
@@ -345,6 +472,10 @@ class TimelineRow(ctk.CTkFrame):
 
         self.status.configure(
             text=activity.status.upper()
+        )
+
+        self.note_marker.configure(
+            text="📝" if activity.notes else ""
         )
 
         if activity.status == "running":
@@ -448,4 +579,605 @@ class TimelineCard:
             UI_REFRESH,
             self.refresh,
         )
-           
+
+
+# ==========================================================
+# NEXT ACTIVITY CARD
+# ==========================================================
+
+class NextCard:
+
+    def __init__(self, parent, controller):
+
+        self.controller = controller
+
+        SectionHeader(
+            parent,
+            "UP NEXT",
+            "Prepare Early"
+        )
+
+        self.time = ctk.CTkLabel(
+            parent,
+            text="--:--",
+            font=BIG_NUMBER,
+            text_color=ACCENT,
+        )
+
+        self.time.pack(
+            pady=(10, 0)
+        )
+
+        self.name = ctk.CTkLabel(
+            parent,
+            text="No upcoming activity",
+            font=MISSION_FONT,
+            text_color=TEXT,
+            wraplength=300,
+            justify="center",
+        )
+
+        self.name.pack(
+            pady=(5, 15)
+        )
+
+        self.remaining = ctk.CTkLabel(
+            parent,
+            text="",
+            font=BODY,
+            text_color=SUBTEXT,
+        )
+
+        self.remaining.pack(
+            pady=(0, 20)
+        )
+
+        self.refresh()
+
+    def refresh(self):
+
+        activity = self.controller.next_activity()
+
+        if activity is None:
+
+            self.time.configure(
+                text="DONE"
+            )
+
+            self.name.configure(
+                text="No more activities today."
+            )
+
+            self.remaining.configure(
+                text=""
+            )
+
+        else:
+
+            self.time.configure(
+                text=activity.planned_start
+            )
+
+            self.name.configure(
+                text=activity.name
+            )
+
+            seconds = max(
+                0,
+                int(
+                    (
+                        self.controller._today_time(
+                            activity.planned_start
+                        ) - datetime.now()
+                    ).total_seconds()
+                ),
+            )
+
+            minutes = seconds // 60
+
+            self.remaining.configure(
+                text=f"Starts in {minutes} min"
+            )
+
+        self.time.after(
+            UI_REFRESH,
+            self.refresh,
+        )
+
+
+# ==========================================================
+# DAILY GOALS CARD
+# ==========================================================
+
+class DailyGoalsCard:
+
+    def __init__(self, parent, controller):
+
+        self.controller = controller
+
+        SectionHeader(
+            parent,
+            "DAILY PROGRESS",
+            "Execution"
+        )
+
+        self.ring = ProgressRing(
+            parent,
+            size=120,
+        )
+
+        self.ring.pack(
+            pady=(10, 18)
+        )
+
+        self.completed = MetricTile(
+            parent,
+            "Completed",
+            "0%"
+        )
+
+        self.completed.pack(
+            fill="x",
+            padx=20,
+            pady=5,
+        )
+
+        self.remaining = MetricTile(
+            parent,
+            "Remaining",
+            "0%"
+        )
+
+        self.remaining.pack(
+            fill="x",
+            padx=20,
+            pady=5,
+        )
+
+        self.yesterday = MetricTile(
+            parent,
+            "Yesterday",
+            "—"
+        )
+
+        self.yesterday.pack(
+            fill="x",
+            padx=20,
+            pady=5,
+        )
+
+        self.refresh()
+
+    def refresh(self):
+
+        percent = self.controller.daily_completion()
+
+        self.ring.set(
+            percent
+        )
+
+        self.completed.set(
+            f"{percent}%"
+        )
+
+        self.remaining.set(
+            f"{100-percent}%"
+        )
+
+        history = self.controller.history()
+
+        previous = [
+            record
+            for record in history
+            if record.get("day") != self.controller.day
+        ]
+
+        if previous:
+
+            last = previous[-1]
+
+            self.yesterday.set(
+                f"{last.get('completion_percent', 0)}%"
+            )
+
+        else:
+
+            self.yesterday.set("—")
+
+        self.ring.after(
+            UI_REFRESH,
+            self.refresh,
+        )
+
+
+# ==========================================================
+# FOCUS TIMER CARD
+# ==========================================================
+
+class FocusTimerCard:
+
+    def __init__(self, parent, timer):
+
+        self.timer = timer
+
+        SectionHeader(
+            parent,
+            "FOCUS TIMER",
+            "Independent Stopwatch"
+        )
+
+        self.clock = CountdownLabel(parent)
+        self.clock.pack(pady=(10, 20))
+
+        buttons = ctk.CTkFrame(
+            parent,
+            fg_color="transparent"
+        )
+        buttons.pack(fill="x", padx=22)
+
+        self.toggle = MissionButton(
+            buttons,
+            "Start Focus",
+            self.toggle_timer
+        )
+        self.toggle.pack(
+            side="left",
+            expand=True,
+            fill="x",
+            padx=(0, 6)
+        )
+
+        self.reset = MissionButton(
+            buttons,
+            "Reset",
+            self.reset_timer
+        )
+        self.reset.pack(
+            side="left",
+            expand=True,
+            fill="x",
+            padx=(6, 0)
+        )
+
+        self.refresh()
+
+    def toggle_timer(self):
+
+        if self.timer.running:
+            self.timer.stop()
+        else:
+            self.timer.start()
+
+        self.refresh()
+
+    def reset_timer(self):
+
+        self.timer.reset()
+
+        self.refresh()
+
+    def refresh(self):
+
+        self.clock.set(
+            self.timer.elapsed()
+        )
+
+        self.toggle.configure(
+            text="Stop Focus" if self.timer.running else "Start Focus"
+        )
+
+        self.clock.after(
+            UI_REFRESH,
+            self.refresh,
+        )
+
+
+# ==========================================================
+# PROGRESS CARD
+# ==========================================================
+
+class ProgressCard:
+
+    def __init__(self, parent, controller, detailed=False):
+
+        self.controller = controller
+        self.detailed = detailed
+
+        SectionHeader(
+            parent,
+            "ACCOUNTABILITY",
+            "Today's Statistics"
+        )
+
+        self.progress = MissionProgress(parent)
+        self.progress.pack(
+            fill="x",
+            padx=24,
+            pady=(8, 14)
+        )
+
+        self.summary = ctk.CTkLabel(
+            parent,
+            text="",
+            font=BODY,
+            text_color=TEXT,
+            justify="left",
+        )
+
+        self.summary.pack(
+            padx=24,
+            anchor="w"
+        )
+
+        if detailed:
+
+            self.planned = MetricTile(
+                parent,
+                "Planned Time",
+                "0h"
+            )
+            self.planned.pack(
+                fill="x",
+                padx=20,
+                pady=5
+            )
+
+            self.completed = MetricTile(
+                parent,
+                "Completed",
+                "0h"
+            )
+            self.completed.pack(
+                fill="x",
+                padx=20,
+                pady=5
+            )
+
+        self.refresh()
+
+    def refresh(self):
+
+        percent = self.controller.daily_completion()
+
+        self.progress.set(
+            percent / 100
+        )
+
+        self.summary.configure(
+            text=(
+                f"Completed {percent}% "
+                "of today's planned work."
+            )
+        )
+
+        if self.detailed:
+
+            planned = self.controller.total_planned_seconds() // 3600
+            completed = self.controller.completed_seconds() // 3600
+
+            self.planned.set(
+                f"{planned} h"
+            )
+
+            self.completed.set(
+                f"{completed} h"
+            )
+
+        self.progress.after(
+            UI_REFRESH,
+            self.refresh,
+        )
+
+
+# ==========================================================
+# INSIGHT / ADVISOR CARD
+# ==========================================================
+
+class InsightCard:
+
+    def __init__(self, parent, controller, football_callback):
+
+        self.controller = controller
+        self.football_callback = football_callback
+
+        SectionHeader(
+            parent,
+            "MISSION ADVISOR",
+            "Recommendations"
+        )
+
+        self.title = ctk.CTkLabel(
+            parent,
+            text="Stay Focused",
+            font=MISSION_FONT,
+            text_color=TEXT,
+            wraplength=320,
+            justify="center",
+        )
+
+        self.title.pack(
+            pady=(10, 8)
+        )
+
+        self.message = ctk.CTkLabel(
+            parent,
+            text="",
+            font=BODY,
+            text_color=SUBTEXT,
+            wraplength=320,
+            justify="left",
+        )
+
+        self.message.pack(
+            padx=20,
+            pady=(0, 20),
+        )
+
+        self.button = MissionButton(
+            parent,
+            "Review Recommendation",
+            self.open_recommendation,
+        )
+
+        self.button.pack(
+            fill="x",
+            padx=24,
+            pady=(0, 18),
+        )
+
+        self.refresh()
+
+    def open_recommendation(self):
+
+        if self.controller.should_prompt_football():
+
+            self.football_callback()
+
+    def refresh(self):
+
+        title, message, tip = recommendation(
+            self.controller
+        )
+
+        self.title.configure(
+            text=title
+        )
+
+        self.message.configure(
+            text=f"{message}\n\n{tip}"
+        )
+
+        if self.controller.should_prompt_football():
+
+            self.button.configure(
+                text="Football Decision"
+            )
+
+        else:
+
+            self.button.configure(
+                text="No Action Required"
+            )
+
+        self.title.after(
+            UI_REFRESH,
+            self.refresh,
+        )
+
+
+# ==========================================================
+# CANCELLED ACTIVITIES CARD
+# ==========================================================
+
+class CancelledActivitiesCard:
+
+    def __init__(self, parent, controller):
+
+        self.controller = controller
+
+        self.frame = ctk.CTkFrame(
+            parent,
+            fg_color=CARD,
+            corner_radius=12,
+            border_width=1,
+            border_color=BORDER,
+        )
+
+        self.frame.pack(
+            side="bottom",
+            fill="x",
+            padx=16,
+            pady=(8, 18),
+        )
+
+        ctk.CTkLabel(
+            self.frame,
+            text="Cancelled Activities",
+            font=("Helvetica", 14, "bold"),
+            text_color=TEXT,
+        ).pack(
+            anchor="w",
+            padx=14,
+            pady=(12, 8),
+        )
+
+        self.body = ctk.CTkFrame(
+            self.frame,
+            fg_color="transparent",
+        )
+
+        self.body.pack(
+            fill="x",
+            padx=10,
+            pady=(0, 10),
+        )
+
+        self.refresh()
+
+    def refresh(self):
+
+        for widget in self.body.winfo_children():
+            widget.destroy()
+
+        cancelled = self.controller.cancelled_activities()
+
+        if not cancelled:
+
+            ctk.CTkLabel(
+                self.body,
+                text="No cancelled activities",
+                font=BODY,
+                text_color=SUBTEXT,
+            ).pack(
+                pady=6,
+            )
+
+        else:
+
+            for activity in cancelled:
+
+                row = ctk.CTkFrame(
+                    self.body,
+                    fg_color=CARD_INSET,
+                    corner_radius=8,
+                )
+
+                row.pack(
+                    fill="x",
+                    pady=3,
+                )
+
+                ctk.CTkLabel(
+                    row,
+                    text=activity.name,
+                    anchor="w",
+                    font=("Helvetica", 12, "bold"),
+                    text_color=TEXT,
+                ).pack(
+                    side="left",
+                    padx=10,
+                    pady=8,
+                )
+
+                ctk.CTkButton(
+                    row,
+                    text="Restore",
+                    width=80,
+                    height=28,
+                    fg_color=ACCENT,
+                    hover_color=ACCENT_DARK,
+                    command=lambda aid=activity.id: self.restore(aid),
+                ).pack(
+                    side="right",
+                    padx=8,
+                    pady=6,
+                )
+
+        self.frame.after(
+            UI_REFRESH,
+            self.refresh,
+        )
+
+    def restore(self, activity_id):
+
+        self.controller.restore(activity_id)
