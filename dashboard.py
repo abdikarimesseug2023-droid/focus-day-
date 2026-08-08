@@ -23,7 +23,7 @@ class Dashboard(ctk.CTk):
         super().__init__()
         self.title("Focus Day — Mission Control")
         self.geometry("1540x970")
-        self.minsize(1260, 760)
+        self.minsize(1080, 700)
         self.configure(fg_color=BACKGROUND)
         self.controller = DayController()
         self.focus_timer = FocusTimer()
@@ -36,6 +36,7 @@ class Dashboard(ctk.CTk):
         self.grid_rowconfigure(2, weight=4)
         self.grid_rowconfigure(3, weight=3)
         self.build_layout()
+        self.update_header()
 
     def card(self, row, column, rowspan=1):
         frame = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
@@ -46,9 +47,25 @@ class Dashboard(ctk.CTk):
         self.build_sidebar()
         header = ctk.CTkFrame(self, fg_color="transparent")
         header.grid(row=0, column=1, columnspan=3, sticky="ew", padx=22, pady=(20, 5))
-        ctk.CTkLabel(header, text=datetime.now().strftime("▣  %A, %d %B %Y"),
-                     font=("Helvetica", 21, "bold"), text_color=TEXT).pack(side="left")
-        ctk.CTkLabel(header, text="☀  Good Morning!     ◷  Stay Focused 🚀", font=("Helvetica", 14), text_color=SUBTEXT).pack(side="right")
+        self.header_date = ctk.CTkLabel(
+            header,
+            text=datetime.now().strftime("▣  %A, %d %B %Y"),
+            font=("Helvetica", 21, "bold"),
+            text_color=TEXT,
+            anchor="w",
+        )
+        self.header_date.pack(side="left", fill="x", expand=True)
+
+        self.header_greeting = ctk.CTkLabel(
+            header,
+            text="☀  Good Morning!     ◷  Stay Focused 🚀",
+            font=("Helvetica", 14),
+            text_color=SUBTEXT,
+            anchor="e",
+            justify="right",
+            wraplength=360,
+        )
+        self.header_greeting.pack(side="right")
 
         ClockCard(self.card(1, 1))
         self.timeline_card = self.card(1, 2, rowspan=2)
@@ -79,6 +96,18 @@ class Dashboard(ctk.CTk):
         ctk.CTkLabel(quote, text='“\nThe future depends\non what you do today.', justify="center", font=("Helvetica", 14), text_color=SUBTEXT).pack(pady=(10, 4))
         ctk.CTkLabel(quote, text="— Aristotle", font=("Helvetica", 11), text_color=ACCENT).pack(pady=(0, 12))
         CancelledActivitiesCard(sidebar, self.controller)
+
+    def update_header(self):
+        if hasattr(self, "header_date"):
+            self.header_date.configure(
+                text=datetime.now().strftime("▣  %A, %d %B %Y")
+            )
+
+        if hasattr(self, "header_date"):
+            self.header_date.after(
+                60000,
+                self.update_header,
+            )
 
     def set_active_nav(self, selected):
         for index, button in enumerate(self.nav_buttons):

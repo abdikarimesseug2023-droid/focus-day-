@@ -552,55 +552,24 @@ class DayController:
 
     def focus_activity(self):
         """
-        Chooses which activity the Mission card should display.
+        Return only the activity that is relevant to NOW.
 
-        Priority:
-
-        1. Whatever is actively running (covers live overtime
-           and live recovery sessions too).
-        2. Whatever activity's scheduled window is live right
-           now (Start Session, not yet pressed).
-        3. The next upcoming activity, shown ahead of time with
-           Start disabled until its window opens.
-        4. The most recently closed, unresolved activity —
-           available to pick up as a Recovery Session.
+        Upcoming activities belong to the Next Activity card.
+        Past activities belong to the timeline/recovery system.
+        If nothing is currently happening, Mission Control shows
+        Free Time.
         """
 
+        # A running activity always remains the current mission,
+        # including overtime and recovery sessions.
         running = self.running()
 
         if running:
             return running
 
-        current = self.current()
-
-        if current:
-            return current
-
-        upcoming = self.next_activity()
-
-        if upcoming:
-            return upcoming
-
-        now = datetime.now().strftime("%H:%M")
-
-        candidates = [
-            activity
-            for activity in self.activities
-            if (
-                not activity.cancelled
-                and activity.status in ("planned", "missed")
-                and activity.planned_end <= now
-            )
-        ]
-
-        if candidates:
-
-            return max(
-                candidates,
-                key=lambda activity: activity.planned_end,
-            )
-
-        return None
+        # If the clock is inside a scheduled activity window,
+        # that activity is the current mission.
+        return self.current()
 
     # ------------------------------------------------------
 

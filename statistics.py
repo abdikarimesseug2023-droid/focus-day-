@@ -133,3 +133,25 @@ def focus_breakdown(activities):
             else 0
         ),
     }
+
+def activity_completion(activity, elapsed_seconds):
+    """
+    Percentage of the activity's planned duration represented by
+    actual worked time. Overtime/recovery count as work, but the
+    displayed percentage is capped at 100%.
+    """
+
+    planned = activity.planned_seconds
+
+    if planned <= 0:
+        return 0
+
+    worked = max(
+        0,
+        elapsed_seconds(activity),
+    )
+
+    return min(
+        100,
+        int(worked / planned * 100),
+    )

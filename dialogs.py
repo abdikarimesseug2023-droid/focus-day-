@@ -34,9 +34,9 @@ class ChoiceDialog(ctk.CTkToplevel):
 
         self.title(title)
 
-        self.geometry("430x360")
-
-        self.resizable(False, False)
+        self.geometry("430x420")
+        self.minsize(360, 320)
+        self.resizable(True, True)
 
         self.configure(fg_color=BACKGROUND)
 
@@ -91,6 +91,7 @@ class ChoiceDialog(ctk.CTkToplevel):
                 frame,
                 text=label,
                 fg_color=color,
+                anchor="center",
                 hover_color=color,
                 height=38,
                 corner_radius=8,
@@ -124,9 +125,9 @@ class NoteDialog(ctk.CTkToplevel):
 
         self.title(f"Note — {activity.name}")
 
-        self.geometry("440x300")
-
-        self.resizable(False, False)
+        self.geometry("440x320")
+        self.minsize(360, 280)
+        self.resizable(True, True)
 
         self.configure(fg_color=BACKGROUND)
 

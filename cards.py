@@ -6,11 +6,12 @@ Presentation layer only.
 Cards never mutate application state directly.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import customtkinter as ctk
 
 from dialogs import activity_controls
+from daily_notes import get_notes, save_notes
 from recommendations import recommendation
 from schedule import schedule
 from theme import *
@@ -771,100 +772,164 @@ class DailyGoalsCard:
     def __init__(self, parent, controller):
 
         self.controller = controller
+        self.current_day = datetime.now().date()
 
         SectionHeader(
             parent,
             "DAILY PROGRESS",
-            "Execution"
+            None
         )
 
-        self.ring = ProgressRing(
+        self.day_label = ctk.CTkLabel(
             parent,
-            size=120,
+            text="Today",
+            font=("Helvetica", 13, "bold"),
+            text_color=SUBTEXT,
         )
+        self.day_label.pack(pady=(0, 8))
 
-        self.ring.pack(
-            pady=(10, 18)
-        )
-
-        self.completed = MetricTile(
+        self.textbox = ctk.CTkTextbox(
             parent,
-            "Completed",
-            "0%"
+            fg_color=CARD_INSET,
+            text_color=TEXT,
+            border_width=1,
+            border_color=DIVIDER,
+            corner_radius=10,
+            font=("Helvetica", 13),
+            wrap="word",
+        )
+        self.textbox.pack(
+            fill="both",
+            expand=True,
+            padx=18,
+            pady=(0, 8),
         )
 
-        self.completed.pack(
+        self.textbox.bind("<KeyRelease>", self._save)
+        self.textbox.bind("<Return>", self._number_next_line)
+
+        navigation = ctk.CTkFrame(
+            parent,
+            fg_color="transparent",
+        )
+        navigation.pack(
             fill="x",
-            padx=20,
-            pady=5,
+            padx=18,
+            pady=(0, 12),
         )
 
-        self.remaining = MetricTile(
-            parent,
-            "Remaining",
-            "0%"
+        self.previous_button = ctk.CTkButton(
+            navigation,
+            text="← Previous",
+            width=105,
+            height=32,
+            corner_radius=8,
+            fg_color=CARD_INSET,
+            hover_color=CARD_HOVER,
+            text_color=TEXT,
+            command=self.previous_day,
+        )
+        self.previous_button.pack(side="left")
+
+        self.today_button = ctk.CTkButton(
+            navigation,
+            text="Today",
+            width=80,
+            height=32,
+            corner_radius=8,
+            fg_color=ACCENT,
+            hover_color=ACCENT_DARK,
+            text_color="white",
+            command=self.go_today,
+        )
+        self.today_button.pack(side="left", expand=True)
+
+        self.next_button = ctk.CTkButton(
+            navigation,
+            text="Next →",
+            width=105,
+            height=32,
+            corner_radius=8,
+            fg_color=CARD_INSET,
+            hover_color=CARD_HOVER,
+            text_color=TEXT,
+            command=self.next_day,
+            state="disabled",
+        )
+        self.next_button.pack(side="right")
+
+        self.load_day()
+
+    def _save(self, event=None):
+        save_notes(
+            self.textbox.get("1.0", "end-1c"),
+            self.current_day.isoformat(),
         )
 
-        self.remaining.pack(
-            fill="x",
-            padx=20,
-            pady=5,
-        )
+    def _number_next_line(self, event=None):
+        # Enter creates the next numbered note. Visual wrapping does not.
+        text = self.textbox.get("1.0", "end-1c")
+        lines = text.split("\n")
+        highest = 0
 
-        self.yesterday = MetricTile(
-            parent,
-            "Yesterday",
-            "—"
-        )
+        for line in lines:
+            stripped = line.lstrip()
+            if ". " in stripped:
+                prefix = stripped.split(". ", 1)[0]
+                if prefix.isdigit():
+                    highest = max(highest, int(prefix))
 
-        self.yesterday.pack(
-            fill="x",
-            padx=20,
-            pady=5,
-        )
+        next_number = highest + 1
+        self.textbox.insert("insert", f"\n{next_number}. ")
+        self._save()
+        return "break"
 
-        self.refresh()
+    def load_day(self):
+        self.textbox.unbind("<KeyRelease>")
+        self.textbox.unbind("<Return>")
+        self.textbox.delete("1.0", "end")
 
-    def refresh(self):
+        text = get_notes(self.current_day.isoformat())
 
-        percent = self.controller.daily_completion()
-
-        self.ring.set(
-            percent
-        )
-
-        self.completed.set(
-            f"{percent}%"
-        )
-
-        self.remaining.set(
-            f"{100-percent}%"
-        )
-
-        history = self.controller.history()
-
-        previous = [
-            record
-            for record in history
-            if record.get("day") != self.controller.day
-        ]
-
-        if previous:
-
-            last = previous[-1]
-
-            self.yesterday.set(
-                f"{last.get('completion_percent', 0)}%"
-            )
-
+        if text:
+            self.textbox.insert("1.0", text)
         else:
+            self.textbox.insert("1.0", "1. ")
 
-            self.yesterday.set("—")
+        self.textbox.bind("<KeyRelease>", self._save)
+        self.textbox.bind("<Return>", self._number_next_line)
 
-        self.ring.after(
-            UI_REFRESH,
-            self.refresh,
-        )
+        today = datetime.now().date()
+
+        if self.current_day == today:
+            self.day_label.configure(text="Today")
+            self.next_button.configure(state="disabled")
+        else:
+            self.day_label.configure(
+                text=self.current_day.strftime("%A • %d %B %Y")
+            )
+            self.next_button.configure(state="normal")
+
+    def _move_day(self, amount):
+        new_day = self.current_day + timedelta(days=amount)
+
+        if new_day > datetime.now().date():
+            return
+
+        self._save()
+        self.current_day = new_day
+        self.load_day()
+
+    def previous_day(self):
+        self._move_day(-1)
+
+    def next_day(self):
+        self._move_day(1)
+
+    def go_today(self):
+        self._save()
+        self.current_day = datetime.now().date()
+        self.load_day()
 
 
 # ==========================================================

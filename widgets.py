@@ -35,21 +35,29 @@ class SectionHeader(ctk.CTkFrame):
 
         left.pack(side="left")
 
-        ctk.CTkLabel(
+        self.title_label = ctk.CTkLabel(
             left,
             text=title,
             font=CARD_TITLE,
-            text_color=TEXT
-        ).pack(anchor="w")
+            text_color=TEXT,
+            anchor="w",
+            justify="left",
+            wraplength=320,
+        )
+        self.title_label.pack(anchor="w", fill="x")
 
         if subtitle:
 
-            ctk.CTkLabel(
+            self.subtitle_label = ctk.CTkLabel(
                 left,
                 text=subtitle,
-                font=("Helvetica",11),
-                text_color=SUBTEXT
-            ).pack(anchor="w")
+                font=("Helvetica", 11),
+                text_color=SUBTEXT,
+                anchor="w",
+                justify="left",
+                wraplength=320,
+            )
+            self.subtitle_label.pack(anchor="w", fill="x")
 
 
 # ==========================================================
@@ -99,9 +107,15 @@ class StatusPill(ctk.CTkLabel):
 
             text_color="white",
 
-            padx=14,
+            padx=10,
 
-            font=("Helvetica",11,"bold")
+            font=("Helvetica", 11, "bold"),
+
+            anchor="center",
+
+            justify="center",
+
+            wraplength=150,
 
         )
 
@@ -177,9 +191,15 @@ class MetricTile(ctk.CTkFrame):
 
             text=value,
 
-            font=("Helvetica",22,"bold"),
+            font=("Helvetica", 22, "bold"),
 
-            text_color=color
+            text_color=color,
+
+            anchor="center",
+
+            justify="center",
+
+            wraplength=220,
 
         )
 
@@ -449,15 +469,17 @@ class CountdownLabel(ctk.CTkLabel):
     def __init__(self,parent):
 
         super().__init__(
-
             parent,
-
             text="00:00:00",
+            font=("Helvetica", 30, "bold"),
+            text_color=TEXT,
+            anchor="center",
+            justify="center",
+        )
 
-            font=("Helvetica",30,"bold"),
-
-            text_color=TEXT
-
+        self.bind(
+            "<Configure>",
+            self._fit_text,
         )
 
     def set(self,seconds):
@@ -469,9 +491,31 @@ class CountdownLabel(ctk.CTkLabel):
         secs=seconds%60
 
         self.configure(
-
             text=f"{hours:02}:{minutes:02}:{secs:02}"
+        )
 
+        self._fit_text()
+
+    def _fit_text(self, event=None):
+
+        width = max(
+            120,
+            self.winfo_width() - 20,
+        )
+
+        # The normal timer remains large, but shrinks when its
+        # containing card becomes narrow instead of escaping it.
+        if width < 170:
+            size = 20
+        elif width < 230:
+            size = 24
+        elif width < 300:
+            size = 27
+        else:
+            size = 30
+
+        self.configure(
+            font=("Helvetica", size, "bold"),
         )
 
 

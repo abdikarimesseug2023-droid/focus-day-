@@ -109,36 +109,28 @@ def activity_by_name(name: str):
 
 def get_status():
     """
-    Compatibility function.
+    Compatibility helper for older UI code.
 
-    Existing dashboard cards may still use this.
+    Returns:
+        activity,
+        remaining_minutes,
+        remaining_clock,
+        progress,
+        next_activity
 
-    Returns
-
-    activity
-    remaining_minutes
-    remaining_clock
-    progress
-    next_activity
-
-    This function DOES NOT know about
-
-    - recovery
-    - sessions
-    - delay
-    - overtime
-
-    Those belong inside state.py.
+    Current means the activity whose scheduled window contains now.
+    If there is no current activity, next_activity is always the
+    earliest future scheduled activity. Once the final scheduled
+    window has ended, next_activity is None rather than a stale past
+    activity or a negative countdown.
     """
 
     now = datetime.now()
 
     current = current_planned_activity(now)
-
     next_item = next_planned_activity(now)
 
     if current is None:
-
         return (
             "Free Time",
             0,
@@ -161,16 +153,22 @@ def get_status():
         day=now.day,
     )
 
-    total = int((end_dt - start_dt).total_seconds())
+    total = max(
+        1,
+        int((end_dt - start_dt).total_seconds()),
+    )
 
     remaining = max(
         0,
-        int((end_dt - now).total_seconds())
+        int((end_dt - now).total_seconds()),
     )
 
-    elapsed = total - remaining
+    elapsed = min(
+        total,
+        total - remaining,
+    )
 
-    progress = int((elapsed / total) * 100) if total else 0
+    progress = int(elapsed / total * 100)
 
     remaining_clock = (
         f"{remaining // 3600:02}:"
