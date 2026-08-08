@@ -22,6 +22,7 @@ from widgets import (
     ProgressRing,
     ScrollCard,
     SectionHeader,
+    SegmentedProgressBar,
     StatusPill,
 )
 
@@ -89,6 +90,15 @@ class ClockCard:
 
 
 class MissionCard:
+    """
+    Shows whichever activity focus_activity() selects, and puts
+    the action button into one of four states:
+
+      not yet open     -> disabled, "Starts at HH:MM"
+      inside window     -> "Start Session"
+      running           -> "End Session"
+      window has closed -> "Recovery Session"
+    """
 
     def __init__(self, parent, controller):
 
@@ -134,7 +144,7 @@ class MissionCard:
             parent,
             text="",
             font=SMALL,
-            text_color=RED,
+            text_color=BLUE,
         )
 
         self.overtime_label.pack(
@@ -202,9 +212,7 @@ class MissionCard:
         if self.activity is None:
             return
 
-        running = self.controller.running()
-
-        if running and running.id == self.activity.id:
+        if self.activity.status == "running":
 
             self.controller.end(
                 self.activity.id
@@ -260,7 +268,7 @@ class MissionCard:
 
         self.controller.refresh()
 
-        self.activity = self.controller.current()
+        self.activity = self.controller.focus_activity()
 
         if self.activity is None:
 
@@ -291,14 +299,13 @@ class MissionCard:
             self._set_pause_visible(False)
 
             self.action.configure(
-                state="disabled"
+                text="Start Session",
+                state="disabled",
             )
 
         else:
 
-            self.action.configure(
-                state="normal"
-            )
+            now_clock = datetime.now().strftime("%H:%M")
 
             self.name.configure(
                 text=self.activity.name
@@ -307,6 +314,42 @@ class MissionCard:
             self.status.configure(
                 text=self.activity.status.upper()
             )
+
+            if self.activity.status == "running":
+
+                self.action.configure(
+                    state="normal",
+                    text="End Session",
+                )
+
+                self._set_pause_visible(True)
+
+            elif now_clock < self.activity.planned_start:
+
+                self.action.configure(
+                    state="disabled",
+                    text=f"Starts at {self.activity.planned_start}",
+                )
+
+                self._set_pause_visible(False)
+
+            elif now_clock < self.activity.planned_end:
+
+                self.action.configure(
+                    state="normal",
+                    text="Start Session",
+                )
+
+                self._set_pause_visible(False)
+
+            else:
+
+                self.action.configure(
+                    state="normal",
+                    text="Recovery Session",
+                )
+
+                self._set_pause_visible(False)
 
             remaining = self.controller.remaining_seconds(
                 self.activity
@@ -323,11 +366,11 @@ class MissionCard:
             if overtime > 0:
 
                 self.countdown.configure(
-                    text_color=RED
+                    text_color=BLUE
                 )
 
                 self.overtime_label.configure(
-                    text=f"+{overtime // 60} min over"
+                    text=f"+{overtime // 60} min overtime"
                 )
 
             else:
@@ -349,22 +392,6 @@ class MissionCard:
             self.percent.configure(
                 text=f"{progress}% Complete"
             )
-
-            is_running = self.activity.status == "running"
-
-            self._set_pause_visible(is_running)
-
-            if is_running:
-
-                self.action.configure(
-                    text="End Session"
-                )
-
-            else:
-
-                self.action.configure(
-                    text="Start Session"
-                )
 
         self.name.after(
             UI_REFRESH,
@@ -410,7 +437,7 @@ class TimelineRow(ctk.CTkFrame):
             row=0,
             column=0,
             padx=(12, 10),
-            pady=12,
+            pady=(12, 4),
             sticky="w",
         )
 
@@ -426,6 +453,7 @@ class TimelineRow(ctk.CTkFrame):
             row=0,
             column=1,
             sticky="ew",
+            pady=(12, 4),
         )
 
         self.note_marker = ctk.CTkLabel(
@@ -440,6 +468,7 @@ class TimelineRow(ctk.CTkFrame):
             row=0,
             column=2,
             padx=(0, 4),
+            pady=(12, 4),
         )
 
         self.status = StatusPill(
@@ -451,12 +480,29 @@ class TimelineRow(ctk.CTkFrame):
             row=0,
             column=3,
             padx=10,
+            pady=(12, 4),
+        )
+
+        self.bar = SegmentedProgressBar(
+            self,
+            height=8,
+        )
+
+        self.bar.grid(
+            row=1,
+            column=0,
+            columnspan=4,
+            sticky="ew",
+            padx=12,
+            pady=(0, 12),
         )
 
         self.bind("<Button-1>", self.clicked)
         self.time.bind("<Button-1>", self.clicked)
         self.title.bind("<Button-1>", self.clicked)
         self.status.bind("<Button-1>", self.clicked)
+
+        self.update_bar()
 
     def clicked(self, event=None):
 
@@ -465,6 +511,14 @@ class TimelineRow(ctk.CTkFrame):
             self.activity,
             self.controller,
         )
+
+    def update_bar(self):
+
+        scheduled, overtime, recovery = self.controller.time_breakdown(
+            self.activity
+        )
+
+        self.bar.set(scheduled, overtime, recovery)
 
     def refresh(self):
 
@@ -501,6 +555,8 @@ class TimelineRow(ctk.CTkFrame):
             self.configure(
                 fg_color=CARD_INSET
             )
+
+        self.update_bar()
 
 
 # ==========================================================

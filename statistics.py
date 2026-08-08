@@ -27,6 +27,7 @@ def completed_seconds(activities, elapsed):
     Includes
 
     - scheduled sessions
+    - overtime sessions
     - recovery sessions
     """
 
@@ -47,6 +48,14 @@ def scheduled_seconds(activities):
 
     return sum(
         activity.scheduled_seconds
+        for activity in activities
+    )
+
+
+def overtime_seconds(activities):
+
+    return sum(
+        activity.overtime_seconds
         for activity in activities
     )
 
@@ -104,13 +113,16 @@ def focus_breakdown(activities):
 
     scheduled = scheduled_seconds(activities)
 
+    overtime = overtime_seconds(activities)
+
     recovery = recovery_seconds(activities)
 
-    completed = scheduled + recovery
+    completed = scheduled + overtime + recovery
 
     return {
         "planned": planned,
         "scheduled": scheduled,
+        "overtime": overtime,
         "recovery": recovery,
         "completed": completed,
         "missed": max(0, planned - completed),

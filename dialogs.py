@@ -6,6 +6,8 @@ Dialogs are used only for important decisions.
 Everything else should be handled directly on the dashboard.
 """
 
+from datetime import datetime
+
 import customtkinter as ctk
 
 from theme import (
@@ -14,9 +16,11 @@ from theme import (
     BORDER,
     CARD,
     GREEN,
+    ORANGE,
     RED,
     SUBTEXT,
     TEXT,
+    YELLOW,
 )
 
 
@@ -30,7 +34,7 @@ class ChoiceDialog(ctk.CTkToplevel):
 
         self.title(title)
 
-        self.geometry("430x310")
+        self.geometry("430x360")
 
         self.resizable(False, False)
 
@@ -214,6 +218,45 @@ def ask_note(parent, activity, controller):
 
 
 # ----------------------------------------------------
+# Restart Confirmation
+# ----------------------------------------------------
+
+def confirm_restart(parent, activity, controller):
+
+    message = (
+        f"This clears all of today's scheduled, overtime, and "
+        f"recovery time logged for '{activity.name}' and returns "
+        "it to a fresh, unstarted state. This cannot be undone "
+        "from here."
+    )
+
+    def handle(confirmed):
+
+        if confirmed:
+            controller.restart(activity.id)
+
+    ChoiceDialog(
+
+        parent,
+
+        "Restart Activity?",
+
+        message,
+
+        [
+
+            ("Yes, Restart", True, RED),
+
+            ("Cancel", False, ACCENT),
+
+        ],
+
+        handle,
+
+    )
+
+
+# ----------------------------------------------------
 # Football Decision
 # ----------------------------------------------------
 
@@ -255,15 +298,26 @@ def activity_controls(parent, activity, controller):
     Opens only when an activity is clicked.
 
     The available actions depend entirely on
-    the current state of the activity.
+    the current state of the activity and, for
+    activities that haven't started, on whether
+    the clock is before, inside, or after their
+    scheduled window.
     """
 
+    now = datetime.now().strftime("%H:%M")
+
     choices = []
+
+    message = f"{activity.planned_start} — {activity.planned_end}"
 
     if activity.status == "cancelled":
 
         choices.append(
             ("Restore Activity", "restore", GREEN)
+        )
+
+        choices.append(
+            ("Restart Activity", "restart", ORANGE)
         )
 
     elif activity.status == "running":
@@ -276,21 +330,44 @@ def activity_controls(parent, activity, controller):
 
             ("Add Note", "note", SUBTEXT),
 
+            ("Restart Activity", "restart", ORANGE),
+
             ("Cancel Activity", "cancel", RED),
 
         ])
 
     else:
 
-        choices.extend([
+        if now < activity.planned_start:
 
-            ("Start Session", "start", GREEN),
+            message += (
+                "\n\nScheduled session has not started. "
+                f"Starts at {activity.planned_start}."
+            )
 
-            ("Add Note", "note", SUBTEXT),
+        elif now < activity.planned_end:
 
-            ("Cancel Activity", "cancel", RED),
+            choices.append(
+                ("Start Session", "start", GREEN)
+            )
 
-        ])
+        else:
+
+            choices.append(
+                ("Recovery Session", "start", YELLOW)
+            )
+
+        choices.append(
+            ("Add Note", "note", SUBTEXT)
+        )
+
+        choices.append(
+            ("Restart Activity", "restart", ORANGE)
+        )
+
+        choices.append(
+            ("Cancel Activity", "cancel", RED)
+        )
 
     def perform(action):
 
@@ -312,13 +389,16 @@ def activity_controls(parent, activity, controller):
         elif action == "note":
             ask_note(parent, activity, controller)
 
+        elif action == "restart":
+            confirm_restart(parent, activity, controller)
+
     ChoiceDialog(
 
         parent,
 
         activity.name,
 
-        f"{activity.planned_start} — {activity.planned_end}",
+        message,
 
         choices,
 

@@ -5,6 +5,20 @@ This file is the brain of the application.
 
 UI never stores state.
 UI only asks the controller.
+
+Session model
+-------------
+
+Every activity accumulates time in up to three separate buckets:
+
+  scheduled_seconds  time worked while planned_start <= now < planned_end
+  overtime_seconds   time worked past planned_end, as a continuation of
+                      a session that began inside the scheduled window
+  recovery_seconds   time worked in a session that began after the
+                      scheduled window had already closed
+
+The schedule itself is immutable. This engine only records how the
+user actually executed it against that fixed schedule.
 """
 
 from __future__ import annotations
@@ -37,6 +51,20 @@ DATA_FILE = Path(__file__).with_name(
 
 
 # ==========================================================
+# SESSION MODES
+#
+# Explicit constants instead of scattering string literals
+# throughout the project.
+# ==========================================================
+
+SESSION_SCHEDULED = "scheduled"
+
+SESSION_OVERTIME = "overtime"
+
+SESSION_RECOVERY = "recovery"
+
+
+# ==========================================================
 # ACTIVITY
 # ==========================================================
 
@@ -62,17 +90,15 @@ class Activity:
 
     session_kind: Optional[str] = None
 
-    session_base_seconds: int = 0
-
     actual_seconds: int = 0
 
     scheduled_seconds: int = 0
 
+    overtime_seconds: int = 0
+
     recovery_seconds: int = 0
 
     delay_minutes: int = 0
-
-    overtime_minutes: int = 0
 
     planned_minutes: int = 0
 
@@ -156,11 +182,9 @@ class Activity:
         return asdict(self)
 
 
-# Field names this build of Activity understands. Used to
-# filter incoming JSON so that old data files never crash
-# on unknown keys, and old fields simply vanish gracefully
-# when a schema evolves. This is what should have guarded
-# against the earlier "unexpected keyword argument" crash.
+# Field names this build of Activity understands. Used to filter
+# incoming JSON so that old data files never crash on unknown or
+# retired keys, and new fields simply default in gracefully.
 _ACTIVITY_FIELDS = set(Activity.__dataclass_fields__.keys())
 
 
@@ -284,6 +308,9 @@ class DayController:
                     {
                         "name": activity.name,
                         "status": activity.status,
+                        "scheduled_seconds": activity.scheduled_seconds,
+                        "overtime_seconds": activity.overtime_seconds,
+                        "recovery_seconds": activity.recovery_seconds,
                         "actual_seconds": activity.actual_seconds,
                         "planned_seconds": activity.planned_seconds,
                     }
@@ -343,7 +370,7 @@ class DayController:
 
         now = datetime.now().strftime("%H:%M")
 
-        changed = False
+        changed = self._settle_running_sessions()
 
         for activity in self.activities:
 
@@ -363,6 +390,69 @@ class DayController:
         if changed:
 
             self.save()
+
+    # ------------------------------------------------------
+
+    def _settle_running_sessions(self):
+        """
+        A session that began inside its scheduled window keeps
+        running uninterrupted past planned_end, but the moment
+        the clock crosses that boundary, further time belongs to
+        overtime rather than scheduled. This commits the
+        scheduled portion accrued so far and flips the session
+        into SESSION_OVERTIME, without stopping the timer.
+        """
+
+        changed = False
+
+        now = datetime.now()
+
+        for activity in self.activities:
+
+            if not activity.running:
+                continue
+
+            if activity.session_kind != SESSION_SCHEDULED:
+                continue
+
+            if not activity.active_started_at:
+                continue
+
+            planned_end_dt = self._today_time(
+                activity.planned_end
+            )
+
+            if now < planned_end_dt:
+                continue
+
+            started = datetime.fromisoformat(
+                activity.active_started_at
+            )
+
+            gained = max(
+                0,
+                int(
+                    (planned_end_dt - started).total_seconds()
+                ),
+            )
+
+            activity.scheduled_seconds += gained
+
+            activity.actual_seconds = (
+                activity.scheduled_seconds
+                + activity.overtime_seconds
+                + activity.recovery_seconds
+            )
+
+            activity.session_kind = SESSION_OVERTIME
+
+            activity.active_started_at = planned_end_dt.isoformat(
+                timespec="seconds"
+            )
+
+            changed = True
+
+        return changed
 
     # ------------------------------------------------------
 
@@ -407,6 +497,10 @@ class DayController:
     # ------------------------------------------------------
 
     def current(self):
+        """
+        The activity whose scheduled window is live right now,
+        regardless of whether it has been started.
+        """
 
         now = datetime.now().strftime("%H:%M")
 
@@ -453,6 +547,60 @@ class DayController:
             None,
 
         )
+
+    # ------------------------------------------------------
+
+    def focus_activity(self):
+        """
+        Chooses which activity the Mission card should display.
+
+        Priority:
+
+        1. Whatever is actively running (covers live overtime
+           and live recovery sessions too).
+        2. Whatever activity's scheduled window is live right
+           now (Start Session, not yet pressed).
+        3. The next upcoming activity, shown ahead of time with
+           Start disabled until its window opens.
+        4. The most recently closed, unresolved activity —
+           available to pick up as a Recovery Session.
+        """
+
+        running = self.running()
+
+        if running:
+            return running
+
+        current = self.current()
+
+        if current:
+            return current
+
+        upcoming = self.next_activity()
+
+        if upcoming:
+            return upcoming
+
+        now = datetime.now().strftime("%H:%M")
+
+        candidates = [
+            activity
+            for activity in self.activities
+            if (
+                not activity.cancelled
+                and activity.status in ("planned", "missed")
+                and activity.planned_end <= now
+            )
+        ]
+
+        if candidates:
+
+            return max(
+                candidates,
+                key=lambda activity: activity.planned_end,
+            )
+
+        return None
 
     # ------------------------------------------------------
 
@@ -509,6 +657,67 @@ class DayController:
         )
 
     # ------------------------------------------------------
+
+    def time_breakdown(self, activity):
+        """
+        Returns (scheduled_seconds, overtime_seconds, recovery_seconds)
+        for an activity, including any not-yet-committed time from a
+        session that is currently running. Drives the timeline's
+        segmented progress bar. The three values always sum to the
+        activity's total logged time.
+        """
+
+        scheduled = activity.scheduled_seconds
+
+        overtime = activity.overtime_seconds
+
+        recovery = activity.recovery_seconds
+
+        if activity.running and activity.active_started_at:
+
+            started = datetime.fromisoformat(
+                activity.active_started_at
+            )
+
+            now = datetime.now()
+
+            if activity.session_kind == SESSION_SCHEDULED:
+
+                planned_end_dt = self._today_time(
+                    activity.planned_end
+                )
+
+                scheduled += max(
+                    0,
+                    int(
+                        (min(now, planned_end_dt) - started).total_seconds()
+                    ),
+                )
+
+                overtime += max(
+                    0,
+                    int(
+                        (now - max(started, planned_end_dt)).total_seconds()
+                    ),
+                )
+
+            elif activity.session_kind == SESSION_OVERTIME:
+
+                overtime += max(
+                    0,
+                    int((now - started).total_seconds()),
+                )
+
+            elif activity.session_kind == SESSION_RECOVERY:
+
+                recovery += max(
+                    0,
+                    int((now - started).total_seconds()),
+                )
+
+        return scheduled, overtime, recovery
+
+    # ------------------------------------------------------
     # SESSION ENGINE
     # ------------------------------------------------------
 
@@ -522,6 +731,18 @@ class DayController:
         if activity.cancelled:
             return
 
+        if activity.running:
+            return
+
+        now = datetime.now()
+
+        now_clock = now.strftime("%H:%M")
+
+        if now_clock < activity.planned_start:
+            # Activities may never begin before their scheduled
+            # window opens. No workaround.
+            return
+
         self._remember()
 
         running = self.running()
@@ -532,7 +753,7 @@ class DayController:
 
         if activity.actual_start is None:
 
-            activity.actual_start = datetime.now().isoformat(
+            activity.actual_start = now.isoformat(
                 timespec="seconds"
             )
 
@@ -545,30 +766,22 @@ class DayController:
                 0,
 
                 int(
-                    (
-                        datetime.now()
-                        - scheduled
-                    ).total_seconds()
-                    // 60
-                )
+                    (now - scheduled).total_seconds() // 60
+                ),
 
             )
 
-        activity.session_base_seconds = activity.actual_seconds
-
-        activity.active_started_at = datetime.now().isoformat(
+        activity.active_started_at = now.isoformat(
             timespec="seconds"
         )
 
-        current = self.current()
+        if now_clock < activity.planned_end:
 
-        if current and current.id == activity.id:
-
-            activity.session_kind = "scheduled"
+            activity.session_kind = SESSION_SCHEDULED
 
         else:
 
-            activity.session_kind = "recovery"
+            activity.session_kind = SESSION_RECOVERY
 
         activity.status = "running"
 
@@ -636,77 +849,54 @@ class DayController:
 
     def elapsed_seconds(self, activity):
 
-        if (
+        total = (
+            activity.scheduled_seconds
+            + activity.overtime_seconds
+            + activity.recovery_seconds
+        )
 
-            activity.running
+        if activity.running and activity.active_started_at:
 
-            and activity.active_started_at
-
-        ):
-
-            return (
-
-                activity.session_base_seconds
-
-                +
-
-                max(
-
-                    0,
-
-                    int(
-
-                        (
-
-                            datetime.now()
-
-                            -
-
-                            datetime.fromisoformat(
-
-                                activity.active_started_at
-
-                            )
-
-                        ).total_seconds()
-
-                    )
-
-                )
-
+            started = datetime.fromisoformat(
+                activity.active_started_at
             )
 
-        return activity.actual_seconds
+            total += max(
+                0,
+                int(
+                    (datetime.now() - started).total_seconds()
+                ),
+            )
+
+        return total
 
     # ------------------------------------------------------
 
     def remaining_seconds(self, activity):
 
-        if activity.running:
+        if activity.running and activity.session_kind == SESSION_SCHEDULED:
 
-            if activity.session_kind == "scheduled":
+            return max(
 
-                return max(
+                0,
 
-                    0,
+                int(
 
-                    int(
+                    (
 
-                        (
+                        self._today_time(
+                            activity.planned_end
+                        )
 
-                            self._today_time(
-                                activity.planned_end
-                            )
+                        -
 
-                            -
+                        datetime.now()
 
-                            datetime.now()
-
-                        ).total_seconds()
-
-                    )
+                    ).total_seconds()
 
                 )
+
+            )
 
         return max(
 
@@ -723,36 +913,29 @@ class DayController:
     # ------------------------------------------------------
 
     def overtime_seconds(self, activity):
+        """
+        Total overtime for this activity, including whatever is
+        accruing live right now if a SESSION_OVERTIME session is
+        currently running. Used both for the "+N min overtime"
+        indicator and the Mission Advisor's lag message.
+        """
 
-        if not activity.running:
+        total = activity.overtime_seconds
 
-            return activity.overtime_minutes * 60
+        if activity.running and activity.session_kind == SESSION_OVERTIME and activity.active_started_at:
 
-        if activity.session_kind != "scheduled":
-
-            return 0
-
-        return max(
-
-            0,
-
-            int(
-
-                (
-
-                    datetime.now()
-
-                    -
-
-                    self._today_time(
-                        activity.planned_end
-                    )
-
-                ).total_seconds()
-
+            started = datetime.fromisoformat(
+                activity.active_started_at
             )
 
-        )
+            total += max(
+                0,
+                int(
+                    (datetime.now() - started).total_seconds()
+                ),
+            )
+
+        return total
 
     # ------------------------------------------------------
     # ACTIVITY MANAGEMENT
@@ -794,6 +977,44 @@ class DayController:
 
     # ------------------------------------------------------
 
+    def restart(self, activity_id):
+        """
+        Wipes today's progress for a single activity and returns
+        it to a fresh, unstarted state. The schedule itself
+        (planned_start / planned_end) is untouched.
+        """
+
+        activity = self.activity(activity_id)
+
+        if activity is None:
+            return
+
+        self._remember()
+
+        activity.status = "planned"
+
+        activity.scheduled_seconds = 0
+
+        activity.overtime_seconds = 0
+
+        activity.recovery_seconds = 0
+
+        activity.actual_start = None
+
+        activity.actual_finish = None
+
+        activity.active_started_at = None
+
+        activity.session_kind = None
+
+        activity.actual_seconds = 0
+
+        activity.delay_minutes = 0
+
+        self.save()
+
+    # ------------------------------------------------------
+
     def set_notes(self, activity_id, text):
 
         activity = self.activity(activity_id)
@@ -820,7 +1041,7 @@ class DayController:
 
         self.activities = [
 
-            Activity(**item)
+            _activity_from_dict(item)
 
             for item in snapshot["activities"]
 
@@ -926,59 +1147,69 @@ class DayController:
     # ------------------------------------------------------
 
     def _finish_session(self, activity):
+        """
+        Commits whatever is left of the currently running session
+        into the correct bucket. Defensively re-clips a
+        SESSION_SCHEDULED session against planned_end in case the
+        boundary hasn't been settled by _settle_running_sessions
+        yet on this exact tick, so pausing/ending precisely at
+        the boundary still splits correctly.
+        """
 
-        total = self.elapsed_seconds(activity)
-
-        gained = max(
-
-            0,
-
-            total - activity.session_base_seconds
-
+        started = (
+            datetime.fromisoformat(activity.active_started_at)
+            if activity.active_started_at
+            else datetime.now()
         )
 
-        activity.actual_seconds = total
+        now = datetime.now()
 
-        if activity.session_kind == "scheduled":
+        if activity.session_kind == SESSION_SCHEDULED:
 
-            activity.scheduled_seconds += gained
+            planned_end_dt = self._today_time(
+                activity.planned_end
+            )
 
-        else:
-
-            activity.recovery_seconds += gained
-
-        activity.actual_finish = datetime.now().isoformat(
-            timespec="seconds"
-        )
-
-        activity.overtime_minutes = max(
-
-            activity.overtime_minutes,
-
-            max(
-
+            scheduled_gained = max(
                 0,
-
                 int(
-
-                    (
-
-                        datetime.now()
-
-                        -
-
-                        self._today_time(
-                            activity.planned_end
-                        )
-
-                    ).total_seconds()
-
-                    // 60
-
+                    (min(now, planned_end_dt) - started).total_seconds()
                 ),
+            )
 
-            ),
+            overtime_gained = max(
+                0,
+                int(
+                    (now - max(started, planned_end_dt)).total_seconds()
+                ),
+            )
 
+            activity.scheduled_seconds += scheduled_gained
+
+            activity.overtime_seconds += overtime_gained
+
+        elif activity.session_kind == SESSION_OVERTIME:
+
+            activity.overtime_seconds += max(
+                0,
+                int((now - started).total_seconds()),
+            )
+
+        elif activity.session_kind == SESSION_RECOVERY:
+
+            activity.recovery_seconds += max(
+                0,
+                int((now - started).total_seconds()),
+            )
+
+        activity.actual_seconds = (
+            activity.scheduled_seconds
+            + activity.overtime_seconds
+            + activity.recovery_seconds
+        )
+
+        activity.actual_finish = now.isoformat(
+            timespec="seconds"
         )
 
         activity.active_started_at = None

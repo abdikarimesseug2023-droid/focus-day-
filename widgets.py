@@ -222,6 +222,91 @@ class MissionProgress(ctk.CTkProgressBar):
 
 
 # ==========================================================
+# SEGMENTED PROGRESS BAR
+#
+# One continuous horizontal bar per activity, showing how its
+# logged time splits across scheduled / overtime / recovery
+# work, in that chronological order. The whole bar always
+# represents 100% of the activity's total logged time so far
+# (empty/gray track if nothing has been logged yet).
+# ==========================================================
+
+class SegmentedProgressBar(tk.Canvas):
+
+    def __init__(self, parent, height=8):
+
+        super().__init__(
+            parent,
+            height=height,
+            bg=CARD_INSET,
+            highlightthickness=0,
+        )
+
+        self.height = height
+
+        self._scheduled = 0
+
+        self._overtime = 0
+
+        self._recovery = 0
+
+        self.bind(
+            "<Configure>",
+            lambda event: self._redraw(event.width),
+        )
+
+    def set(self, scheduled_seconds, overtime_seconds, recovery_seconds):
+
+        self._scheduled = max(0, scheduled_seconds)
+
+        self._overtime = max(0, overtime_seconds)
+
+        self._recovery = max(0, recovery_seconds)
+
+        self._redraw(self.winfo_width())
+
+    def _redraw(self, width):
+
+        if width <= 1:
+            return
+
+        self.delete("all")
+
+        self.create_rectangle(
+            0, 0, width, self.height,
+            fill=CARD_INSET,
+            outline="",
+        )
+
+        total = self._scheduled + self._overtime + self._recovery
+
+        if total <= 0:
+            return
+
+        x = 0.0
+
+        for value, color in (
+            (self._scheduled, GREEN),
+            (self._overtime, BLUE),
+            (self._recovery, YELLOW),
+        ):
+
+            if value <= 0:
+                continue
+
+            segment_width = value / total * width
+
+            self.create_rectangle(
+                x, 0,
+                x + segment_width, self.height,
+                fill=color,
+                outline="",
+            )
+
+            x += segment_width
+
+
+# ==========================================================
 # PROGRESS RING
 # ==========================================================
 
