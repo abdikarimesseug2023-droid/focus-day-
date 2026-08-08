@@ -37,6 +37,7 @@ def completed_seconds(activities, elapsed):
         if activity.status in {
             "running",
             "completed",
+            "recovered",
             "missed",
             "planned",
             "skipped",

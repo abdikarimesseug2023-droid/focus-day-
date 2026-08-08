@@ -718,6 +718,48 @@ class DayController:
         return scheduled, overtime, recovery
 
     # ------------------------------------------------------
+
+    def live_completion_percent(self, activity):
+        """
+        How much of the activity's planned duration has been
+        completed, live: (scheduled + overtime + recovery) /
+        planned_duration, including whatever session is currently
+        running. This is the single source of truth for every
+        progress bar/percentage in the UI - it never falls back to
+        counting sessions, only actual worked time against the plan.
+        Clamped to 100 so the bar stops filling once the planned
+        duration is met, even though time keeps accumulating for
+        statistics elsewhere.
+        """
+
+        if activity.planned_seconds == 0:
+            return 0
+
+        scheduled, overtime, recovery = self.time_breakdown(activity)
+
+        completed_time = scheduled + overtime + recovery
+
+        return min(
+            100,
+            int(completed_time / activity.planned_seconds * 100),
+        )
+
+    # ------------------------------------------------------
+
+    def is_recovery_session(self, activity):
+        """
+        True while activity is actively running a recovery session
+        - i.e. work being logged after its scheduled window already
+        closed. Drives the "Recovered" vs "Complete" progress
+        wording while a session is in progress.
+        """
+
+        return bool(
+            activity.running
+            and activity.session_kind == SESSION_RECOVERY
+        )
+
+    # ------------------------------------------------------
     # SESSION ENGINE
     # ------------------------------------------------------
 
@@ -821,9 +863,18 @@ class DayController:
 
         self._remember()
 
+        # Capture which kind of session is being closed out *before*
+        # _finish_session clears it - that tells us whether this
+        # activity is being completed on schedule or recovered late.
+        finishing_kind = activity.session_kind
+
         self._finish_session(activity)
 
-        activity.status = "completed"
+        activity.status = (
+            "recovered"
+            if finishing_kind == SESSION_RECOVERY
+            else "completed"
+        )
 
         self.save()
 

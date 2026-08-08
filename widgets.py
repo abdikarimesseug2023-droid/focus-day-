@@ -68,6 +68,8 @@ class StatusPill(ctk.CTkLabel):
 
         "completed": GREEN,
 
+        "recovered": YELLOW,
+
         "missed": RED,
 
         "cancelled": MUTED,
@@ -250,18 +252,36 @@ class SegmentedProgressBar(tk.Canvas):
 
         self._recovery = 0
 
+        self._planned = 0
+
         self.bind(
             "<Configure>",
             lambda event: self._redraw(event.width),
         )
 
-    def set(self, scheduled_seconds, overtime_seconds, recovery_seconds):
+    def set(self, scheduled_seconds, overtime_seconds, recovery_seconds, planned_seconds=None):
+        """
+        planned_seconds is the activity's total planned duration -
+        the bar always represents that fixed span, not however
+        much time has actually been logged. Segments are sized as
+        a proportion of planned_seconds and clipped so the bar
+        never fills past 100%, even though the underlying seconds
+        keep accumulating for statistics elsewhere. If
+        planned_seconds is omitted, falls back to the logged total
+        (legacy behaviour) so old call sites don't break.
+        """
 
         self._scheduled = max(0, scheduled_seconds)
 
         self._overtime = max(0, overtime_seconds)
 
         self._recovery = max(0, recovery_seconds)
+
+        self._planned = (
+            max(0, planned_seconds)
+            if planned_seconds is not None
+            else self._scheduled + self._overtime + self._recovery
+        )
 
         self._redraw(self.winfo_width())
 
@@ -278,10 +298,15 @@ class SegmentedProgressBar(tk.Canvas):
             outline="",
         )
 
-        total = self._scheduled + self._overtime + self._recovery
+        planned = self._planned
 
-        if total <= 0:
+        if planned <= 0:
             return
+
+        # Clip cumulative displayed time to the planned duration so
+        # the filled portion never exceeds 100%, no matter how much
+        # overtime/recovery has actually been logged.
+        remaining = planned
 
         x = 0.0
 
@@ -291,10 +316,12 @@ class SegmentedProgressBar(tk.Canvas):
             (self._recovery, YELLOW),
         ):
 
-            if value <= 0:
+            if value <= 0 or remaining <= 0:
                 continue
 
-            segment_width = value / total * width
+            clipped = min(value, remaining)
+
+            segment_width = clipped / planned * width
 
             self.create_rectangle(
                 x, 0,
@@ -304,6 +331,8 @@ class SegmentedProgressBar(tk.Canvas):
             )
 
             x += segment_width
+
+            remaining -= clipped
 
 
 # ==========================================================

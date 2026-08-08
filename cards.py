@@ -383,14 +383,24 @@ class MissionCard:
                     text=""
                 )
 
-            progress = self.activity.completion
+            # Progress always represents time worked against the
+            # planned duration - scheduled + overtime + recovery,
+            # updated live while a session is running - never a
+            # count of sessions. See DayController.live_completion_percent.
+            progress = self.controller.live_completion_percent(
+                self.activity
+            )
 
             self.progress.set(
                 progress / 100
             )
 
+            recovering = self.controller.is_recovery_session(
+                self.activity
+            )
+
             self.percent.configure(
-                text=f"{progress}% Complete"
+                text=f"{progress}% {'Recovered' if recovering else 'Complete'}"
             )
 
         self.name.after(
@@ -518,7 +528,12 @@ class TimelineRow(ctk.CTkFrame):
             self.activity
         )
 
-        self.bar.set(scheduled, overtime, recovery)
+        self.bar.set(
+            scheduled,
+            overtime,
+            recovery,
+            self.activity.planned_seconds,
+        )
 
     def refresh(self):
 
@@ -542,6 +557,12 @@ class TimelineRow(ctk.CTkFrame):
 
             self.configure(
                 fg_color=GREEN_DARK
+            )
+
+        elif activity.status == "recovered":
+
+            self.configure(
+                fg_color=YELLOW_DARK
             )
 
         elif activity.status == "missed":
