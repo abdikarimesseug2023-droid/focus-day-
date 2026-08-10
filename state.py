@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 from datetime import datetime
 
@@ -103,11 +103,13 @@ class Activity:
     planned_minutes: int = 0
 
     # Added-activity recurrence:
-    # 1..5 = active for that many consecutive days including today.
-    # -1 = every day indefinitely.
-    # 0 = today only (backward-compatible default for old data).
-    recurrence_days: int = 0
-    recurrence_start_date: Optional[str] = None
+    # Empty list = not a recurring added activity (the fixed daily
+    # schedule items fall into this case — they're recreated every day
+    # regardless of this field).
+    # Non-empty list = weekday numbers this added activity occurs on,
+    # using Python's datetime.weekday() convention: Monday=0 .. Sunday=6.
+    # All 7 values present means "every day".
+    recurrence_weekdays: list[int] = field(default_factory=list)
 
     notes: str = ""
 
@@ -199,7 +201,9 @@ _ACTIVITY_FIELDS = set(Activity.__dataclass_fields__.keys())
 def _activity_from_dict(item: dict) -> Optional[Activity]:
     """Safely restore one activity from persisted JSON.
 
-    Unknown fields are ignored for backward compatibility. Invalid
+    Unknown fields are ignored for backward compatibility (this includes
+    the retired recurrence_days / recurrence_start_date fields from the
+    old N-days recurrence system — they're silently dropped). Invalid
     records are rejected instead of crashing application startup.
     """
     if not isinstance(item, dict):
@@ -221,13 +225,22 @@ def _activity_from_dict(item: dict) -> Optional[Activity]:
             if key in _ACTIVITY_FIELDS
         }
 
+        # Sanitize recurrence_weekdays defensively — old data files won't
+        # have it at all, and it should never crash startup if malformed.
+        weekdays = filtered.get("recurrence_weekdays")
+        if isinstance(weekdays, list):
+            filtered["recurrence_weekdays"] = sorted({
+                day for day in weekdays
+                if isinstance(day, int) and 0 <= day <= 6
+            })
+        else:
+            filtered["recurrence_weekdays"] = []
+
         return Activity(**filtered)
     except (TypeError, ValueError):
         return None
 
 
-# ==========================================================
-# DAY CONTROLLER
 # ==========================================================
 # DAY CONTROLLER
 # ==========================================================
@@ -449,33 +462,21 @@ class DayController:
             for start, end, name in schedule
         ]
 
-        # Carry forward only activities that were explicitly added with
-        # a recurrence duration. Each day receives a fresh Activity
-        # instance so today's execution can never make tomorrow complete.
+        # Carry forward only activities that were explicitly added with a
+        # set of recurrence weekdays, and only onto days that match one
+        # of those weekdays. Each day receives a fresh Activity instance
+        # so today's execution can never make tomorrow complete, and the
+        # activity recurs indefinitely on its selected weekdays.
         current_date = datetime.strptime(current_day, "%Y-%m-%d").date()
+        current_weekday = current_date.weekday()  # Monday=0 .. Sunday=6
 
         for previous in old_activities:
-            recurrence = getattr(previous, "recurrence_days", 0)
+            weekdays = getattr(previous, "recurrence_weekdays", None) or []
 
-            if recurrence == 0:
+            if not weekdays:
                 continue
 
-            start_date_text = (
-                previous.recurrence_start_date
-                or self.day
-            )
-
-            try:
-                start_date = datetime.strptime(
-                    start_date_text,
-                    "%Y-%m-%d",
-                ).date()
-            except ValueError:
-                continue
-
-            age = (current_date - start_date).days
-
-            if recurrence != -1 and age >= recurrence:
+            if current_weekday not in weekdays:
                 continue
 
             # A recurring activity that was deleted is absent from
@@ -486,8 +487,7 @@ class DayController:
                     name=previous.name,
                     planned_start=previous.planned_start,
                     planned_end=previous.planned_end,
-                    recurrence_days=recurrence,
-                    recurrence_start_date=start_date_text,
+                    recurrence_weekdays=list(weekdays),
                 )
             )
         self.football_prompted = False
@@ -1005,13 +1005,23 @@ class DayController:
     # ACTIVITY MANAGEMENT
     # ------------------------------------------------------
 
-    def add_activity(self, name, planned_start, planned_end, recurrence_days=1):
+    def add_activity(self, name, planned_start, planned_end, recurrence_weekdays=None):
         """
-        Add a one-day activity to today's timeline.
+        Add a recurring activity to today's timeline.
 
-        The original fixed schedule remains untouched. Added activities
-        are persisted in today's activity list and participate in the
-        same current/next/timeline logic as scheduled activities.
+        The original fixed schedule remains untouched. recurrence_weekdays
+        is a list of weekday numbers (Monday=0 .. Sunday=6) the activity
+        occurs on; it must contain at least one day. Added activities are
+        persisted in today's activity list and participate in the same
+        current/next/timeline logic as scheduled activities, and are
+        recreated automatically on each future date that matches one of
+        the selected weekdays (see _rollover_if_needed).
+
+        Overlap protection is weekday-aware: this activity is only
+        compared against other activities that share at least one
+        selected weekday with it. Two activities at the same clock time
+        on different weekdays (e.g. Monday 14:00-15:00 and Wednesday
+        14:00-15:00) do not conflict.
         """
         self._rollover_if_needed()
 
@@ -1033,17 +1043,35 @@ class DayController:
             self.last_add_activity_error = "End time must be after start time."
             return False
 
-        if recurrence_days not in {1, 2, 3, 4, 5, -1}:
-            self.last_add_activity_error = "Choose a repeat duration from 1–5 days or Every day."
+        weekdays = sorted({
+            day for day in (recurrence_weekdays or [])
+            if isinstance(day, int) and 0 <= day <= 6
+        })
+
+        if not weekdays:
+            self.last_add_activity_error = "Select at least one day of the week."
             return False
 
         # Find EVERY conflicting activity so the user gets a precise
-        # explanation instead of a generic "overlap" message.
+        # explanation instead of a generic "overlap" message. Only
+        # activities that share at least one selected weekday with the
+        # new activity can conflict.
         conflicts = []
 
         for existing in self.activities:
             if existing.cancelled:
                 continue
+
+            existing_weekdays = getattr(existing, "recurrence_weekdays", None) or []
+
+            if existing_weekdays:
+                # Added, weekday-scoped activity: only conflicts if it
+                # shares a selected weekday with the new activity.
+                if not (set(existing_weekdays) & set(weekdays)):
+                    continue
+            # else: a fixed default-schedule item (or an activity with no
+            # recurrence set) runs every day, so it can conflict with any
+            # weekday selection — same as before.
 
             existing_start = datetime.strptime(
                 existing.planned_start, "%H:%M"
@@ -1075,8 +1103,7 @@ class DayController:
             planned_minutes=int(
                 (end_dt - start_dt).total_seconds() // 60
             ),
-            recurrence_days=recurrence_days,
-            recurrence_start_date=self.day,
+            recurrence_weekdays=weekdays,
         )
 
         self.activities.append(activity)
@@ -1089,7 +1116,7 @@ class DayController:
 
         For a recurring added activity this also removes the recurrence,
         because the source instance is gone and rollover can no longer
-        create future instances.
+        create future instances for it.
         """
         self._rollover_if_needed()
 

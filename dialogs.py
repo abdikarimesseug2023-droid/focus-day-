@@ -27,7 +27,7 @@ from theme import (
 )
 
 # CARD_INSET / CARD_HOVER are used by a couple of dialogs (Add Activity's
-# combobox styling, Delete Activity's secondary button) but were never
+# checkbox styling, Delete Activity's secondary button) but were never
 # exported from theme.py. Referencing them unguarded caused a NameError
 # mid-dialog-construction, which is what made the Add Activity popup show
 # up with missing/blank controls. Pull them in if theme.py defines them,
@@ -510,17 +510,21 @@ def confirm_delete(parent, activity, controller):
 #   layout is fully deterministic.
 #
 # Every widget below is placed at an explicit x/y/width/height inside a
-# frame that is itself placed at a fixed inset inside the 500x620 window,
+# frame that is itself placed at a fixed inset inside the 500x700 window,
 # so nothing can be pushed outside the visible popup.
 
-REPEAT_LABEL_TO_DAYS = {
-    "1 day": 1,
-    "2 days": 2,
-    "3 days": 3,
-    "4 days": 4,
-    "5 days": 5,
-    "Every day": -1,
-}
+# Weekday checkboxes, Monday-first, using Python's datetime.weekday()
+# convention: Monday=0 .. Sunday=6. This is the single source of truth
+# for label -> weekday-number mapping used by the Add Activity dialog.
+WEEKDAYS = [
+    ("Mon", 0),
+    ("Tue", 1),
+    ("Wed", 2),
+    ("Thu", 3),
+    ("Fri", 4),
+    ("Sat", 5),
+    ("Sun", 6),
+]
 
 
 class AddActivityDialog(tk.Toplevel):
@@ -531,7 +535,7 @@ class AddActivityDialog(tk.Toplevel):
         self.on_added = on_added
 
         self.title("Add Activity")
-        self.geometry("500x620")
+        self.geometry("500x700")
         self.resizable(False, False)
         self.configure(bg=BACKGROUND)
         self.transient(parent)
@@ -541,7 +545,7 @@ class AddActivityDialog(tk.Toplevel):
             self, bg=CARD, highlightbackground=BORDER,
             highlightthickness=1, bd=0
         )
-        self.surface.place(x=18, y=18, width=464, height=584)
+        self.surface.place(x=18, y=18, width=464, height=664)
 
         self._label("Add Activity", 24, 24, 416, 34, ("Helvetica", 22, "bold"), TEXT)
         self._label("Add a new activity to today's timeline.", 24, 64, 416, 24, ("Helvetica", 11), SUBTEXT)
@@ -555,45 +559,53 @@ class AddActivityDialog(tk.Toplevel):
         self._label("End time  (HH:MM)", 24, 268, 416, 22, ("Helvetica", 11, "bold"), TEXT)
         self.end = self._entry("15:30", 24, 296)
 
-        self._label("Repeat", 24, 346, 416, 22, ("Helvetica", 11, "bold"), TEXT)
-        self.repeat_var = tk.StringVar(value="1 day")
-        self.repeat = ttk.Combobox(
-            self.surface, textvariable=self.repeat_var,
-            values=("1 day", "2 days", "3 days", "4 days", "5 days", "Every day"),
-            state="readonly", font=("Helvetica", 11),
-        )
-        self.repeat.place(x=24, y=374, width=416, height=38)
+        self._label("Repeat on", 24, 346, 416, 22, ("Helvetica", 11, "bold"), TEXT)
 
-        # Styling the combobox is cosmetic only — if ttk.Style ever fails
-        # on a given platform/theme combo, the dialog must still render
-        # and function, so this is isolated and non-fatal.
-        try:
-            style = ttk.Style(self)
-            try:
-                style.theme_use("clam")
-            except tk.TclError:
-                pass
-            style.configure(
-                "FocusDay.TCombobox",
-                fieldbackground=CARD_INSET, background=CARD_INSET,
-                foreground=TEXT, bordercolor=BORDER,
-                lightcolor=BORDER, darkcolor=BORDER, arrowcolor=TEXT, padding=8,
+        # One checkbox per weekday, laid out in a single row, plus a
+        # separate "Every day" checkbox that selects/clears all seven.
+        self.weekday_vars = {
+            day_number: tk.BooleanVar(value=False)
+            for _, day_number in WEEKDAYS
+        }
+
+        checkbox_row = tk.Frame(self.surface, bg=CARD)
+        checkbox_row.place(x=24, y=374, width=416, height=30)
+
+        day_width = 416 // len(WEEKDAYS)
+
+        self.weekday_checks = {}
+
+        for index, (label, day_number) in enumerate(WEEKDAYS):
+            check = tk.Checkbutton(
+                checkbox_row, text=label,
+                variable=self.weekday_vars[day_number],
+                bg=CARD, fg=TEXT, selectcolor=CARD_INSET,
+                activebackground=CARD, activeforeground=TEXT,
+                font=("Helvetica", 10), bd=0,
+                highlightthickness=0, cursor="hand2",
+                command=self._sync_every_day_checkbox,
             )
-            style.map(
-                "FocusDay.TCombobox",
-                fieldbackground=[("readonly", CARD_INSET)],
-                foreground=[("readonly", TEXT)],
-            )
-            self.repeat.configure(style="FocusDay.TCombobox")
-        except tk.TclError:
-            pass
+            check.place(x=index * day_width, y=0, width=day_width, height=30)
+            self.weekday_checks[day_number] = check
+
+        self.every_day_var = tk.BooleanVar(value=False)
+        self.every_day_check = tk.Checkbutton(
+            self.surface, text="Every day",
+            variable=self.every_day_var,
+            bg=CARD, fg=TEXT, selectcolor=CARD_INSET,
+            activebackground=CARD, activeforeground=TEXT,
+            font=("Helvetica", 10, "bold"), bd=0,
+            highlightthickness=0, cursor="hand2",
+            command=self._toggle_every_day,
+        )
+        self.every_day_check.place(x=24, y=410, width=200, height=26)
 
         self.error = tk.Label(
             self.surface, text="", bg=CARD, fg=RED,
             font=("Helvetica", 10, "bold"), anchor="w",
             justify="left", wraplength=416
         )
-        self.error.place(x=24, y=422, width=416, height=40)
+        self.error.place(x=24, y=448, width=416, height=60)
 
         self.enter_button = tk.Button(
             self.surface, text="ENTER  •  ADD TO TIMELINE",
@@ -602,11 +614,10 @@ class AddActivityDialog(tk.Toplevel):
             relief="flat", bd=0, font=("Helvetica", 12, "bold"),
             cursor="hand2", command=self.submit
         )
-        self.enter_button.place(x=24, y=474, width=416, height=44)
+        self.enter_button.place(x=24, y=520, width=416, height=44)
 
         for widget in (self.name, self.start, self.end):
             widget.bind("<Return>", self._return_submit)
-        self.repeat.bind("<Return>", self._return_submit)
         self.bind("<Return>", self._return_submit)
 
         self.update_idletasks()
@@ -647,6 +658,23 @@ class AddActivityDialog(tk.Toplevel):
         value = entry.get().strip()
         return "" if value == placeholder else value
 
+    def _selected_weekdays(self):
+        return sorted(
+            day_number
+            for day_number, var in self.weekday_vars.items()
+            if var.get()
+        )
+
+    def _sync_every_day_checkbox(self):
+        """Keep the 'Every day' checkbox reflecting whether all 7 are checked."""
+        self.every_day_var.set(len(self._selected_weekdays()) == len(WEEKDAYS))
+
+    def _toggle_every_day(self):
+        """Checking/unchecking 'Every day' selects/clears all 7 weekday boxes."""
+        checked = self.every_day_var.get()
+        for var in self.weekday_vars.values():
+            var.set(checked)
+
     def _return_submit(self, event=None):
         self.submit()
         return "break"
@@ -655,7 +683,7 @@ class AddActivityDialog(tk.Toplevel):
         name = self._value(self.name, "e.g. Read paper")
         start = self._value(self.start, "14:30")
         end = self._value(self.end, "15:30")
-        repeat = self.repeat_var.get().strip()
+        weekdays = self._selected_weekdays()
 
         if not name:
             self.error.configure(text="Enter an activity name.")
@@ -669,17 +697,15 @@ class AddActivityDialog(tk.Toplevel):
             self.error.configure(text="Use 24-hour time, e.g. 14:30.")
             return False
 
-        if repeat not in REPEAT_LABEL_TO_DAYS:
-            self.error.configure(text="Choose a repeat duration.")
+        if not weekdays:
+            self.error.configure(text="Select at least one day of the week.")
             return False
-
-        repeat_days = REPEAT_LABEL_TO_DAYS[repeat]
 
         # Overlap validation, conflicting-activity detection, and every
         # other rule live in controller.add_activity — this dialog does
         # not duplicate that logic. On failure the popup stays open and
         # shows exactly what the controller reports.
-        added = self.controller.add_activity(name, start, end, repeat_days)
+        added = self.controller.add_activity(name, start, end, weekdays)
         if not added:
             self.error.configure(
                 text=(self.controller.last_add_activity_error or "Could not add this activity.")
