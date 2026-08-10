@@ -9,9 +9,12 @@ Everything else should be handled directly on the dashboard.
 from datetime import datetime
 
 import customtkinter as ctk
+import tkinter as tk
+from tkinter import ttk
 
 from theme import (
     ACCENT,
+    ACCENT_DARK,
     BACKGROUND,
     BORDER,
     CARD,
@@ -22,6 +25,22 @@ from theme import (
     TEXT,
     YELLOW,
 )
+
+# CARD_INSET / CARD_HOVER are used by a couple of dialogs (Add Activity's
+# combobox styling, Delete Activity's secondary button) but were never
+# exported from theme.py. Referencing them unguarded caused a NameError
+# mid-dialog-construction, which is what made the Add Activity popup show
+# up with missing/blank controls. Pull them in if theme.py defines them,
+# otherwise fall back to sane derived colors so nothing ever crashes.
+try:
+    from theme import CARD_INSET
+except ImportError:
+    CARD_INSET = CARD
+
+try:
+    from theme import CARD_HOVER
+except ImportError:
+    CARD_HOVER = BORDER
 
 
 class ChoiceDialog(ctk.CTkToplevel):
@@ -305,7 +324,9 @@ def activity_controls(parent, activity, controller):
     scheduled window.
     """
 
-    now = datetime.now().strftime("%H:%M")
+    now = datetime.now()
+    start_dt = controller._time_for_date(activity.planned_start, now.date())
+    end_dt = controller._time_for_date(activity.planned_end, now.date())
 
     choices = []
 
@@ -321,15 +342,19 @@ def activity_controls(parent, activity, controller):
             ("Restart Activity", "restart", ORANGE)
         )
 
+        choices.append(
+            ("Delete Activity", "delete", RED)
+        )
+
     elif activity.status == "running":
 
         choices.extend([
 
+            ("Delete Activity", "delete", RED),
+
             ("End Session", "end", RED),
 
             ("Pause Session", "pause", ACCENT),
-
-            ("Add Note", "note", SUBTEXT),
 
             ("Restart Activity", "restart", ORANGE),
 
@@ -339,36 +364,28 @@ def activity_controls(parent, activity, controller):
 
     else:
 
-        if now < activity.planned_start:
+        choices.append(("Delete Activity", "delete", RED))
+
+        if activity.status in {"completed", "recovered"}:
+            message += "\n\nThis activity has already been finished. Restart it to log it again."
+
+        elif now < start_dt:
 
             message += (
                 "\n\nScheduled session has not started. "
                 f"Starts at {activity.planned_start}."
             )
 
-        elif now < activity.planned_end:
+        elif now < end_dt:
 
-            choices.append(
-                ("Start Session", "start", GREEN)
-            )
+            choices.append(("Start Session", "start", GREEN))
 
         else:
 
-            choices.append(
-                ("Recovery Session", "start", YELLOW)
-            )
+            choices.append(("Recovery Session", "start", YELLOW))
 
-        choices.append(
-            ("Add Note", "note", SUBTEXT)
-        )
-
-        choices.append(
-            ("Restart Activity", "restart", ORANGE)
-        )
-
-        choices.append(
-            ("Cancel Activity", "cancel", RED)
-        )
+        choices.append(("Restart Activity", "restart", ORANGE))
+        choices.append(("Cancel Activity", "cancel", RED))
 
     def perform(action):
 
@@ -387,11 +404,11 @@ def activity_controls(parent, activity, controller):
         elif action == "restore":
             controller.restore(activity.id)
 
-        elif action == "note":
-            ask_note(parent, activity, controller)
-
         elif action == "restart":
             confirm_restart(parent, activity, controller)
+
+        elif action == "delete":
+            confirm_delete(parent, activity, controller)
 
     ChoiceDialog(
 
@@ -406,3 +423,275 @@ def activity_controls(parent, activity, controller):
         perform,
 
     )
+
+# ----------------------------------------------------
+def confirm_delete(parent, activity, controller):
+    """Confirm permanent deletion of an activity/recurrence."""
+
+    def perform_delete():
+        if controller.delete_activity(activity.id):
+            dialog.destroy()
+
+    dialog = ctk.CTkToplevel(parent)
+    dialog.title("Delete Activity")
+    dialog.geometry("420x220")
+    dialog.resizable(False, False)
+    dialog.configure(fg_color=BACKGROUND)
+    dialog.transient(parent)
+    dialog.grab_set()
+
+    frame = ctk.CTkFrame(
+        dialog,
+        fg_color=CARD,
+        corner_radius=14,
+        border_width=1,
+        border_color=BORDER,
+    )
+    frame.pack(fill="both", expand=True, padx=16, pady=16)
+
+    ctk.CTkLabel(
+        frame,
+        text="Delete Activity?",
+        font=("Helvetica", 18, "bold"),
+        text_color=TEXT,
+    ).pack(anchor="w", padx=18, pady=(16, 4))
+
+    ctk.CTkLabel(
+        frame,
+        text=(
+            f'"{activity.name}" will be removed permanently. '
+            "A recurring activity will not appear again."
+        ),
+        font=("Helvetica", 10),
+        text_color=SUBTEXT,
+        wraplength=360,
+        justify="left",
+    ).pack(fill="x", padx=18, pady=(0, 14))
+
+    buttons = ctk.CTkFrame(frame, fg_color="transparent")
+    buttons.pack(fill="x", padx=18, pady=(0, 14))
+
+    ctk.CTkButton(
+        buttons,
+        text="Keep Activity",
+        height=34,
+        fg_color=CARD_INSET,
+        hover_color=CARD_HOVER,
+        text_color=TEXT,
+        command=dialog.destroy,
+    ).pack(side="left", fill="x", expand=True, padx=(0, 5))
+
+    ctk.CTkButton(
+        buttons,
+        text="Delete Permanently",
+        height=34,
+        fg_color=RED,
+        hover_color=RED,
+        text_color="white",
+        command=perform_delete,
+    ).pack(side="right", fill="x", expand=True, padx=(5, 0))
+
+
+# ----------------------------------------------------
+# Add Activity
+# ----------------------------------------------------
+#
+# This dialog is deliberately built with plain tkinter/ttk widgets on a
+# plain tk.Toplevel (NOT ctk.CTkToplevel) and laid out with fixed .place()
+# coordinates.
+#
+# Why not CustomTkinter here:
+#   CTkToplevel applies CustomTkinter's own DPI/scaling transform to the
+#   window. Native tkinter/ttk children placed inside it with raw pixel
+#   .place() coordinates are NOT scaled the same way, so on macOS
+#   (especially Retina displays) the two scaling systems disagree and
+#   widgets can render blank, get clipped, or land outside the visible
+#   frame. A plain tk.Toplevel has no such transform, so a fixed .place()
+#   layout is fully deterministic.
+#
+# Every widget below is placed at an explicit x/y/width/height inside a
+# frame that is itself placed at a fixed inset inside the 500x620 window,
+# so nothing can be pushed outside the visible popup.
+
+REPEAT_LABEL_TO_DAYS = {
+    "1 day": 1,
+    "2 days": 2,
+    "3 days": 3,
+    "4 days": 4,
+    "5 days": 5,
+    "Every day": -1,
+}
+
+
+class AddActivityDialog(tk.Toplevel):
+
+    def __init__(self, parent, controller, on_added=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.on_added = on_added
+
+        self.title("Add Activity")
+        self.geometry("500x620")
+        self.resizable(False, False)
+        self.configure(bg=BACKGROUND)
+        self.transient(parent)
+        self.grab_set()
+
+        self.surface = tk.Frame(
+            self, bg=CARD, highlightbackground=BORDER,
+            highlightthickness=1, bd=0
+        )
+        self.surface.place(x=18, y=18, width=464, height=584)
+
+        self._label("Add Activity", 24, 24, 416, 34, ("Helvetica", 22, "bold"), TEXT)
+        self._label("Add a new activity to today's timeline.", 24, 64, 416, 24, ("Helvetica", 11), SUBTEXT)
+
+        self._label("Activity name", 24, 112, 416, 22, ("Helvetica", 11, "bold"), TEXT)
+        self.name = self._entry("e.g. Read paper", 24, 140)
+
+        self._label("Start time  (HH:MM)", 24, 190, 416, 22, ("Helvetica", 11, "bold"), TEXT)
+        self.start = self._entry("14:30", 24, 218)
+
+        self._label("End time  (HH:MM)", 24, 268, 416, 22, ("Helvetica", 11, "bold"), TEXT)
+        self.end = self._entry("15:30", 24, 296)
+
+        self._label("Repeat", 24, 346, 416, 22, ("Helvetica", 11, "bold"), TEXT)
+        self.repeat_var = tk.StringVar(value="1 day")
+        self.repeat = ttk.Combobox(
+            self.surface, textvariable=self.repeat_var,
+            values=("1 day", "2 days", "3 days", "4 days", "5 days", "Every day"),
+            state="readonly", font=("Helvetica", 11),
+        )
+        self.repeat.place(x=24, y=374, width=416, height=38)
+
+        # Styling the combobox is cosmetic only — if ttk.Style ever fails
+        # on a given platform/theme combo, the dialog must still render
+        # and function, so this is isolated and non-fatal.
+        try:
+            style = ttk.Style(self)
+            try:
+                style.theme_use("clam")
+            except tk.TclError:
+                pass
+            style.configure(
+                "FocusDay.TCombobox",
+                fieldbackground=CARD_INSET, background=CARD_INSET,
+                foreground=TEXT, bordercolor=BORDER,
+                lightcolor=BORDER, darkcolor=BORDER, arrowcolor=TEXT, padding=8,
+            )
+            style.map(
+                "FocusDay.TCombobox",
+                fieldbackground=[("readonly", CARD_INSET)],
+                foreground=[("readonly", TEXT)],
+            )
+            self.repeat.configure(style="FocusDay.TCombobox")
+        except tk.TclError:
+            pass
+
+        self.error = tk.Label(
+            self.surface, text="", bg=CARD, fg=RED,
+            font=("Helvetica", 10, "bold"), anchor="w",
+            justify="left", wraplength=416
+        )
+        self.error.place(x=24, y=422, width=416, height=40)
+
+        self.enter_button = tk.Button(
+            self.surface, text="ENTER  •  ADD TO TIMELINE",
+            bg=ACCENT, activebackground=ACCENT_DARK,
+            fg="white", activeforeground="white",
+            relief="flat", bd=0, font=("Helvetica", 12, "bold"),
+            cursor="hand2", command=self.submit
+        )
+        self.enter_button.place(x=24, y=474, width=416, height=44)
+
+        for widget in (self.name, self.start, self.end):
+            widget.bind("<Return>", self._return_submit)
+        self.repeat.bind("<Return>", self._return_submit)
+        self.bind("<Return>", self._return_submit)
+
+        self.update_idletasks()
+        self.lift()
+        self.focus_force()
+        self.name.focus_set()
+
+    def _label(self, text, x, y, width, height, font, fg):
+        label = tk.Label(self.surface, text=text, bg=CARD, fg=fg, font=font, anchor="w")
+        label.place(x=x, y=y, width=width, height=height)
+        return label
+
+    def _entry(self, placeholder, x, y):
+        entry = tk.Entry(
+            self.surface, bg=CARD_INSET, fg=SUBTEXT, insertbackground=TEXT,
+            relief="flat", bd=0, highlightthickness=1,
+            highlightbackground=BORDER, highlightcolor=ACCENT,
+            font=("Helvetica", 12)
+        )
+        entry.place(x=x, y=y, width=416, height=38)
+        entry.insert(0, placeholder)
+
+        def focus_in(event):
+            if entry.get() == placeholder:
+                entry.delete(0, "end")
+                entry.configure(fg=TEXT)
+
+        def focus_out(event):
+            if not entry.get().strip():
+                entry.insert(0, placeholder)
+                entry.configure(fg=SUBTEXT)
+
+        entry.bind("<FocusIn>", focus_in)
+        entry.bind("<FocusOut>", focus_out)
+        return entry
+
+    def _value(self, entry, placeholder):
+        value = entry.get().strip()
+        return "" if value == placeholder else value
+
+    def _return_submit(self, event=None):
+        self.submit()
+        return "break"
+
+    def submit(self):
+        name = self._value(self.name, "e.g. Read paper")
+        start = self._value(self.start, "14:30")
+        end = self._value(self.end, "15:30")
+        repeat = self.repeat_var.get().strip()
+
+        if not name:
+            self.error.configure(text="Enter an activity name.")
+            self.name.focus_set()
+            return False
+
+        try:
+            datetime.strptime(start, "%H:%M")
+            datetime.strptime(end, "%H:%M")
+        except ValueError:
+            self.error.configure(text="Use 24-hour time, e.g. 14:30.")
+            return False
+
+        if repeat not in REPEAT_LABEL_TO_DAYS:
+            self.error.configure(text="Choose a repeat duration.")
+            return False
+
+        repeat_days = REPEAT_LABEL_TO_DAYS[repeat]
+
+        # Overlap validation, conflicting-activity detection, and every
+        # other rule live in controller.add_activity — this dialog does
+        # not duplicate that logic. On failure the popup stays open and
+        # shows exactly what the controller reports.
+        added = self.controller.add_activity(name, start, end, repeat_days)
+        if not added:
+            self.error.configure(
+                text=(self.controller.last_add_activity_error or "Could not add this activity.")
+            )
+            return False
+
+        if self.on_added is not None:
+            self.on_added()
+        self.grab_release()
+        self.destroy()
+        return True
+
+
+def ask_add_activity(parent, controller, on_added=None):
+    return AddActivityDialog(parent, controller, on_added)

@@ -102,6 +102,13 @@ class Activity:
 
     planned_minutes: int = 0
 
+    # Added-activity recurrence:
+    # 1..5 = active for that many consecutive days including today.
+    # -1 = every day indefinitely.
+    # 0 = today only (backward-compatible default for old data).
+    recurrence_days: int = 0
+    recurrence_start_date: Optional[str] = None
+
     notes: str = ""
 
     # ------------------------------------------------------
@@ -188,23 +195,47 @@ class Activity:
 _ACTIVITY_FIELDS = set(Activity.__dataclass_fields__.keys())
 
 
-def _activity_from_dict(item: dict) -> Activity:
 
-    filtered = {
-        key: value
-        for key, value in item.items()
-        if key in _ACTIVITY_FIELDS
-    }
+def _activity_from_dict(item: dict) -> Optional[Activity]:
+    """Safely restore one activity from persisted JSON.
 
-    return Activity(**filtered)
+    Unknown fields are ignored for backward compatibility. Invalid
+    records are rejected instead of crashing application startup.
+    """
+    if not isinstance(item, dict):
+        return None
+
+    required = {"id", "name", "planned_start", "planned_end"}
+    if not required.issubset(item):
+        return None
+
+    try:
+        start = datetime.strptime(str(item["planned_start"]), "%H:%M")
+        end = datetime.strptime(str(item["planned_end"]), "%H:%M")
+        if end <= start:
+            return None
+
+        filtered = {
+            key: value
+            for key, value in item.items()
+            if key in _ACTIVITY_FIELDS
+        }
+
+        return Activity(**filtered)
+    except (TypeError, ValueError):
+        return None
 
 
+# ==========================================================
+# DAY CONTROLLER
 # ==========================================================
 # DAY CONTROLLER
 # ==========================================================
 
 
 class DayController:
+
+    last_add_activity_error = ""
 
     def __init__(self, storage_path: Path = DATA_FILE):
 
@@ -361,100 +392,163 @@ class DayController:
     # ------------------------------------------------------
 
     def refresh(self):
-        """
-        Keeps the day's accountability updated.
-
-        Never edits the schedule.
-        Never shifts activities.
-        """
-
-        now = datetime.now().strftime("%H:%M")
+        """Reconcile live time, day boundaries, and missed activities."""
+        if self._rollover_if_needed():
+            return
 
         changed = self._settle_running_sessions()
-
-        for activity in self.activities:
-
-            if activity.cancelled:
-                continue
-
-            if (
-                activity.status == "planned"
-                and now >= activity.planned_end
-                and activity.actual_seconds == 0
-            ):
-
-                activity.status = "missed"
-
-                changed = True
-
-        if changed:
-
-            self.save()
-
-    # ------------------------------------------------------
-
-    def _settle_running_sessions(self):
-        """
-        A session that began inside its scheduled window keeps
-        running uninterrupted past planned_end, but the moment
-        the clock crosses that boundary, further time belongs to
-        overtime rather than scheduled. This commits the
-        scheduled portion accrued so far and flips the session
-        into SESSION_OVERTIME, without stopping the timer.
-        """
-
-        changed = False
-
         now = datetime.now()
 
         for activity in self.activities:
-
-            if not activity.running:
+            if activity.cancelled or activity.running:
                 continue
 
-            if activity.session_kind != SESSION_SCHEDULED:
+            if activity.actual_seconds >= activity.planned_seconds and activity.status == "planned":
+                activity.status = "completed"
+                changed = True
                 continue
 
-            if not activity.active_started_at:
-                continue
+            end_dt = self._time_for_date(activity.planned_end, now.date())
 
-            planned_end_dt = self._today_time(
-                activity.planned_end
+            if now >= end_dt and activity.status in {"planned", "skipped"}:
+                activity.status = "missed"
+                changed = True
+
+        if changed:
+            self.save()
+
+
+    def _rollover_if_needed(self):
+        """Archive the old day and load a fresh immutable schedule at midnight."""
+        current_day = datetime.now().strftime("%Y-%m-%d")
+
+        if current_day == self.day:
+            return False
+
+        self._commit_running_sessions()
+
+        old_activities = list(self.activities)
+
+        old_data = {
+            "day": self.day,
+            "football_prompted": self.football_prompted,
+            "activities": [activity.to_dict() for activity in old_activities],
+        }
+        self._archive_day(old_data)
+
+        self.day = current_day
+
+        # Start every new day with the normal fixed schedule.
+        self.activities = [
+            Activity(
+                id=uuid4().hex,
+                name=name,
+                planned_start=start,
+                planned_end=end,
             )
+            for start, end, name in schedule
+        ]
+
+        # Carry forward only activities that were explicitly added with
+        # a recurrence duration. Each day receives a fresh Activity
+        # instance so today's execution can never make tomorrow complete.
+        current_date = datetime.strptime(current_day, "%Y-%m-%d").date()
+
+        for previous in old_activities:
+            recurrence = getattr(previous, "recurrence_days", 0)
+
+            if recurrence == 0:
+                continue
+
+            start_date_text = (
+                previous.recurrence_start_date
+                or self.day
+            )
+
+            try:
+                start_date = datetime.strptime(
+                    start_date_text,
+                    "%Y-%m-%d",
+                ).date()
+            except ValueError:
+                continue
+
+            age = (current_date - start_date).days
+
+            if recurrence != -1 and age >= recurrence:
+                continue
+
+            # A recurring activity that was deleted is absent from
+            # old_activities, so it naturally stops forever.
+            self.activities.append(
+                Activity(
+                    id=uuid4().hex,
+                    name=previous.name,
+                    planned_start=previous.planned_start,
+                    planned_end=previous.planned_end,
+                    recurrence_days=recurrence,
+                    recurrence_start_date=start_date_text,
+                )
+            )
+        self.football_prompted = False
+        self._undo_stack.clear()
+        self.save()
+        return True
+
+    def _commit_running_sessions(self):
+            """Commit all live sessions before a day rollover."""
+            changed = False
+            now = datetime.now()
+
+            for activity in self.activities:
+                if not activity.running or not activity.active_started_at:
+                    continue
+
+                finishing_kind = activity.session_kind
+                self._finish_session(activity, now=now)
+                activity.status = (
+                    "recovered"
+                    if finishing_kind == SESSION_RECOVERY
+                    else "completed"
+                )
+                changed = True
+
+            if changed:
+                self.save()
+
+            return changed
+
+    def _settle_running_sessions(self):
+        """Cross planned_end without stopping a continuous session."""
+        changed = False
+        now = datetime.now()
+
+        for activity in self.activities:
+            if (
+                not activity.running
+                or activity.session_kind != SESSION_SCHEDULED
+                or not activity.active_started_at
+            ):
+                continue
+
+            started = datetime.fromisoformat(activity.active_started_at)
+            planned_end_dt = self._time_for_date(activity.planned_end, started.date())
 
             if now < planned_end_dt:
                 continue
 
-            started = datetime.fromisoformat(
-                activity.active_started_at
-            )
-
-            gained = max(
-                0,
-                int(
-                    (planned_end_dt - started).total_seconds()
-                ),
-            )
-
+            gained = max(0, int((planned_end_dt - started).total_seconds()))
             activity.scheduled_seconds += gained
-
             activity.actual_seconds = (
                 activity.scheduled_seconds
                 + activity.overtime_seconds
                 + activity.recovery_seconds
             )
-
             activity.session_kind = SESSION_OVERTIME
-
-            activity.active_started_at = planned_end_dt.isoformat(
-                timespec="seconds"
-            )
-
+            activity.active_started_at = planned_end_dt.isoformat(timespec="seconds")
             changed = True
 
         return changed
-
-    # ------------------------------------------------------
 
     def activity(self, activity_id):
 
@@ -497,58 +591,32 @@ class DayController:
     # ------------------------------------------------------
 
     def current(self):
-        """
-        The activity whose scheduled window is live right now,
-        regardless of whether it has been started.
-        """
-
-        now = datetime.now().strftime("%H:%M")
-
-        return next(
-
-            (
-
-                activity
-
-                for activity in self.activities
-
-                if (
-                    not activity.cancelled
-                    and activity.planned_start <= now < activity.planned_end
-                )
-
-            ),
-
-            None,
-
-        )
-
-    # ------------------------------------------------------
+        """Return only the activity whose scheduled window contains now."""
+        now = datetime.now()
+        clock = now.strftime("%H:%M")
+        candidates = [
+            activity
+            for activity in self.activities
+            if (
+                not activity.cancelled
+                and activity.planned_start <= clock < activity.planned_end
+            )
+        ]
+        return min(candidates, key=lambda a: a.planned_start, default=None)
 
     def next_activity(self):
+        """Return the earliest non-cancelled activity that starts in the future."""
+        now = datetime.now()
+        candidates = []
 
-        now = datetime.now().strftime("%H:%M")
+        for activity in self.activities:
+            if activity.cancelled:
+                continue
+            start_dt = self._time_for_date(activity.planned_start, now.date())
+            if start_dt > now:
+                candidates.append((start_dt, activity))
 
-        return next(
-
-            (
-
-                activity
-
-                for activity in self.activities
-
-                if (
-                    not activity.cancelled
-                    and activity.planned_start > now
-                )
-
-            ),
-
-            None,
-
-        )
-
-    # ------------------------------------------------------
+        return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
     def focus_activity(self):
         """
@@ -575,15 +643,17 @@ class DayController:
 
     def timeline_activities(self):
 
-        return [
-
-            activity
-
-            for activity in self.activities
-
-            if not activity.cancelled
-
-        ]
+        return sorted(
+            (
+                activity
+                for activity in self.activities
+                if not activity.cancelled
+            ),
+            key=lambda activity: (
+                datetime.strptime(activity.planned_start, "%H:%M"),
+                datetime.strptime(activity.planned_end, "%H:%M"),
+            ),
+        )
 
     # ------------------------------------------------------
 
@@ -733,121 +803,95 @@ class DayController:
     # ------------------------------------------------------
 
     def start(self, activity_id):
+        """Start a legal scheduled or recovery session."""
+        self._rollover_if_needed()
 
         activity = self.activity(activity_id)
 
-        if activity is None:
-            return
-
-        if activity.cancelled:
-            return
-
-        if activity.running:
-            return
+        if (
+            activity is None
+            or activity.cancelled
+            or activity.running
+            or activity.status in {"completed", "recovered"}
+        ):
+            return False
 
         now = datetime.now()
+        start_dt = self._time_for_date(activity.planned_start, now.date())
+        end_dt = self._time_for_date(activity.planned_end, now.date())
 
-        now_clock = now.strftime("%H:%M")
-
-        if now_clock < activity.planned_start:
-            # Activities may never begin before their scheduled
-            # window opens. No workaround.
-            return
+        # Discipline rule: never start before the scheduled window.
+        if now < start_dt:
+            return False
 
         self._remember()
 
         running = self.running()
-
         if running and running.id != activity.id:
-
-            self.pause(running.id)
+            finishing_kind = running.session_kind
+            self._finish_session(running)
+            running.status = (
+                "recovered"
+                if finishing_kind == SESSION_RECOVERY
+                else "completed"
+            )
 
         if activity.actual_start is None:
-
-            activity.actual_start = now.isoformat(
-                timespec="seconds"
-            )
-
-            scheduled = self._today_time(
-                activity.planned_start
-            )
-
+            activity.actual_start = now.isoformat(timespec="seconds")
             activity.delay_minutes = max(
-
                 0,
-
-                int(
-                    (now - scheduled).total_seconds() // 60
-                ),
-
+                int((now - start_dt).total_seconds() // 60),
             )
 
-        activity.active_started_at = now.isoformat(
-            timespec="seconds"
-        )
-
-        if now_clock < activity.planned_end:
-
-            activity.session_kind = SESSION_SCHEDULED
-
-        else:
-
-            activity.session_kind = SESSION_RECOVERY
-
+        activity.active_started_at = now.isoformat(timespec="seconds")
+        activity.session_kind = SESSION_SCHEDULED if now < end_dt else SESSION_RECOVERY
         activity.status = "running"
 
         self.save()
-
-    # ------------------------------------------------------
+        return True
 
     def pause(self, activity_id):
-
+        """Pause a session without changing the planned schedule."""
+        self._rollover_if_needed()
         activity = self.activity(activity_id)
 
-        if activity is None:
-            return
-
-        if activity.status != "running":
-            return
+        if activity is None or not activity.running:
+            return False
 
         self._remember()
-
+        finishing_kind = activity.session_kind
         self._finish_session(activity)
 
-        activity.status = "planned"
+        if activity.actual_seconds >= activity.planned_seconds:
+            activity.status = (
+                "recovered" if finishing_kind == SESSION_RECOVERY else "completed"
+            )
+        elif finishing_kind == SESSION_RECOVERY:
+            activity.status = "missed"
+        else:
+            activity.status = "planned"
 
         self.save()
-
-    # ------------------------------------------------------
+        return True
 
     def end(self, activity_id):
-
+        """End the current session and classify it by execution mode."""
+        self._rollover_if_needed()
         activity = self.activity(activity_id)
 
-        if activity is None:
-            return
-
-        if activity.status != "running":
-            return
+        if activity is None or not activity.running:
+            return False
 
         self._remember()
-
-        # Capture which kind of session is being closed out *before*
-        # _finish_session clears it - that tells us whether this
-        # activity is being completed on schedule or recovered late.
         finishing_kind = activity.session_kind
-
         self._finish_session(activity)
 
         activity.status = (
-            "recovered"
-            if finishing_kind == SESSION_RECOVERY
-            else "completed"
+            "recovered" if finishing_kind == SESSION_RECOVERY else "completed"
         )
 
         self.save()
-
-    # ------------------------------------------------------
+        return True
 
     def skip(self, activity_id):
 
@@ -961,6 +1005,113 @@ class DayController:
     # ACTIVITY MANAGEMENT
     # ------------------------------------------------------
 
+    def add_activity(self, name, planned_start, planned_end, recurrence_days=1):
+        """
+        Add a one-day activity to today's timeline.
+
+        The original fixed schedule remains untouched. Added activities
+        are persisted in today's activity list and participate in the
+        same current/next/timeline logic as scheduled activities.
+        """
+        self._rollover_if_needed()
+
+        self.last_add_activity_error = ""
+
+        name = (name or "").strip()
+        if not name:
+            self.last_add_activity_error = "Enter an activity name."
+            return False
+
+        try:
+            start_dt = datetime.strptime(planned_start, "%H:%M")
+            end_dt = datetime.strptime(planned_end, "%H:%M")
+        except ValueError:
+            self.last_add_activity_error = "Use 24-hour time, e.g. 14:30."
+            return False
+
+        if end_dt <= start_dt:
+            self.last_add_activity_error = "End time must be after start time."
+            return False
+
+        if recurrence_days not in {1, 2, 3, 4, 5, -1}:
+            self.last_add_activity_error = "Choose a repeat duration from 1–5 days or Every day."
+            return False
+
+        # Find EVERY conflicting activity so the user gets a precise
+        # explanation instead of a generic "overlap" message.
+        conflicts = []
+
+        for existing in self.activities:
+            if existing.cancelled:
+                continue
+
+            existing_start = datetime.strptime(
+                existing.planned_start, "%H:%M"
+            )
+            existing_end = datetime.strptime(
+                existing.planned_end, "%H:%M"
+            )
+
+            if start_dt < existing_end and end_dt > existing_start:
+                conflicts.append(existing)
+
+        if conflicts:
+            names = ", ".join(
+                f"{activity.name} ({activity.planned_start}–{activity.planned_end})"
+                for activity in conflicts
+            )
+            self.last_add_activity_error = (
+                f"Overlaps with: {names}."
+            )
+            return False
+
+        self._remember()
+
+        activity = Activity(
+            id=uuid4().hex,
+            name=name,
+            planned_start=planned_start,
+            planned_end=planned_end,
+            planned_minutes=int(
+                (end_dt - start_dt).total_seconds() // 60
+            ),
+            recurrence_days=recurrence_days,
+            recurrence_start_date=self.day,
+        )
+
+        self.activities.append(activity)
+        self.save()
+        return True
+
+    def delete_activity(self, activity_id):
+        """
+        Permanently remove an activity from the schedule.
+
+        For a recurring added activity this also removes the recurrence,
+        because the source instance is gone and rollover can no longer
+        create future instances.
+        """
+        self._rollover_if_needed()
+
+        activity = self.activity(activity_id)
+
+        if activity is None:
+            return False
+
+        self._remember()
+
+        if activity.running:
+            self._finish_session(activity)
+
+        self.activities = [
+            item
+            for item in self.activities
+            if item.id != activity_id
+        ]
+
+        self.save()
+        return True
+
     def cancel(self, activity_id):
 
         activity = self.activity(activity_id)
@@ -998,42 +1149,28 @@ class DayController:
     # ------------------------------------------------------
 
     def restart(self, activity_id):
-        """
-        Wipes today's progress for a single activity and returns
-        it to a fresh, unstarted state. The schedule itself
-        (planned_start / planned_end) is untouched.
-        """
-
+        """Erase today's execution history while preserving the schedule."""
+        self._rollover_if_needed()
         activity = self.activity(activity_id)
 
         if activity is None:
-            return
+            return False
 
         self._remember()
 
         activity.status = "planned"
-
         activity.scheduled_seconds = 0
-
         activity.overtime_seconds = 0
-
         activity.recovery_seconds = 0
-
         activity.actual_start = None
-
         activity.actual_finish = None
-
         activity.active_started_at = None
-
         activity.session_kind = None
-
         activity.actual_seconds = 0
-
         activity.delay_minutes = 0
 
         self.save()
-
-    # ------------------------------------------------------
+        return True
 
     def set_notes(self, activity_id, text):
 
@@ -1059,12 +1196,15 @@ class DayController:
             self._undo_stack.pop()
         )
 
-        self.activities = [
-
+        restored = [
             _activity_from_dict(item)
+            for item in snapshot.get("activities", [])
+        ]
 
-            for item in snapshot["activities"]
-
+        self.activities = [
+            activity
+            for activity in restored
+            if activity is not None
         ]
 
         self.football_prompted = snapshot[
@@ -1166,57 +1306,32 @@ class DayController:
     # INTERNAL HELPERS
     # ------------------------------------------------------
 
-    def _finish_session(self, activity):
-        """
-        Commits whatever is left of the currently running session
-        into the correct bucket. Defensively re-clips a
-        SESSION_SCHEDULED session against planned_end in case the
-        boundary hasn't been settled by _settle_running_sessions
-        yet on this exact tick, so pausing/ending precisely at
-        the boundary still splits correctly.
-        """
+    def _finish_session(self, activity, now=None):
+        """Commit a running session into scheduled/overtime/recovery buckets."""
+        if not activity.active_started_at:
+            return
 
-        started = (
-            datetime.fromisoformat(activity.active_started_at)
-            if activity.active_started_at
-            else datetime.now()
-        )
-
-        now = datetime.now()
+        started = datetime.fromisoformat(activity.active_started_at)
+        now = now or datetime.now()
 
         if activity.session_kind == SESSION_SCHEDULED:
-
-            planned_end_dt = self._today_time(
-                activity.planned_end
-            )
-
-            scheduled_gained = max(
+            planned_end_dt = self._time_for_date(activity.planned_end, started.date())
+            activity.scheduled_seconds += max(
                 0,
-                int(
-                    (min(now, planned_end_dt) - started).total_seconds()
-                ),
+                int((min(now, planned_end_dt) - started).total_seconds()),
             )
-
-            overtime_gained = max(
+            activity.overtime_seconds += max(
                 0,
-                int(
-                    (now - max(started, planned_end_dt)).total_seconds()
-                ),
+                int((now - max(started, planned_end_dt)).total_seconds()),
             )
-
-            activity.scheduled_seconds += scheduled_gained
-
-            activity.overtime_seconds += overtime_gained
 
         elif activity.session_kind == SESSION_OVERTIME:
-
             activity.overtime_seconds += max(
                 0,
                 int((now - started).total_seconds()),
             )
 
         elif activity.session_kind == SESSION_RECOVERY:
-
             activity.recovery_seconds += max(
                 0,
                 int((now - started).total_seconds()),
@@ -1227,16 +1342,9 @@ class DayController:
             + activity.overtime_seconds
             + activity.recovery_seconds
         )
-
-        activity.actual_finish = now.isoformat(
-            timespec="seconds"
-        )
-
+        activity.actual_finish = now.isoformat(timespec="seconds")
         activity.active_started_at = None
-
         activity.session_kind = None
-
-    # ------------------------------------------------------
 
     def _remember(self):
 
@@ -1265,21 +1373,12 @@ class DayController:
     # ------------------------------------------------------
 
     @staticmethod
+    def _time_for_date(clock, day=None):
+        day = day or datetime.now().date()
+        parsed = datetime.strptime(clock, "%H:%M")
+        return parsed.replace(year=day.year, month=day.month, day=day.day)
+
+
+    @staticmethod
     def _today_time(clock):
-
-        now = datetime.now()
-
-        parsed = datetime.strptime(
-            clock,
-            "%H:%M",
-        )
-
-        return parsed.replace(
-
-            year=now.year,
-
-            month=now.month,
-
-            day=now.day,
-
-        )
+        return DayController._time_for_date(clock)

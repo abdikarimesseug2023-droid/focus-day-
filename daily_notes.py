@@ -1,6 +1,11 @@
-"""Persistent day-by-day notes for Focus Day."""
+"""Persistent day-by-day notes for Focus Day.
 
+Notes are independent from activity state and are never reset by
+activity restarts or schedule rollovers.
+"""
 import json
+import os
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -19,8 +24,20 @@ def _load():
 
 
 def _save(data):
-    with NOTES_FILE.open("w", encoding="utf-8") as file:
-        json.dump(data, file, indent=2, ensure_ascii=False)
+    NOTES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        dir=NOTES_FILE.parent,
+        prefix="daily_notes.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=2, ensure_ascii=False)
+        os.replace(tmp, NOTES_FILE)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def today_key():

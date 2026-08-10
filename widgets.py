@@ -5,12 +5,71 @@ Reusable interface components for Mission Control.
 
 No business logic belongs here.
 Only presentation.
+
+LAYOUT CONTRACT (read before editing)
+--------------------------------------
+Every widget here is used inside a card whose FRAME has a
+fixed width/height and grid_propagate(False) (see
+dashboard.py: Dashboard.card()). That means a card's size
+never changes because of what's inside it - content must
+adapt to the frame, never the other way around.
+
+Because card sizes are fixed, no widget in this file needs
+to keep measuring its own width at runtime to decide how
+to render. That pattern - binding <Configure>, using the
+freshly-measured width to change a font/size, which changes
+the widget's own footprint, which fires another <Configure>
+event - is what produced the earlier resize feedback loop
+(and the runaway CPU use). It has been removed. Font sizes
+here are picked once, from the known fixed CARD_WIDTH in
+theme.py, not from a live measurement.
+
+The one exception is SegmentedProgressBar, which redraws
+its canvas *contents* on <Configure> - that's safe because
+drawing inside a canvas never changes the canvas's own
+requested size, so it can't feed back into another resize.
 """
+
+import textwrap
 
 import tkinter as tk
 import customtkinter as ctk
 
 from theme import *
+
+
+# ==========================================================
+# TEXT FITTING
+#
+# Deterministic, one-shot text fitting: wrap to a known
+# character width, then hard-truncate with an ellipsis if
+# it still doesn't fit in the allowed number of lines. This
+# is the second line of defense (wraplength on the label is
+# the first) so a card can never be pushed taller than its
+# fixed frame by an unusually long activity name or advisor
+# message.
+# ==========================================================
+
+def fit_text(text, width_chars, max_lines=2):
+    text = (text or "").strip()
+
+    if not text:
+        return ""
+
+    wrapped = textwrap.wrap(text, width=width_chars) or [""]
+
+    if len(wrapped) <= max_lines:
+        return "\n".join(wrapped)
+
+    kept = wrapped[:max_lines]
+    last = kept[-1].rstrip()
+
+    if len(last) > width_chars - 1:
+        last = last[: width_chars - 1].rstrip()
+
+    kept[-1] = last + "…"
+
+    return "\n".join(kept)
 
 
 # ==========================================================
@@ -26,14 +85,14 @@ class SectionHeader(ctk.CTkFrame):
             fg_color="transparent"
         )
 
-        self.pack(fill="x", padx=20, pady=(18, 10))
+        self.pack(fill="x", padx=8, pady=(7, 4))
 
         left = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
 
-        left.pack(side="left")
+        left.pack(side="left", fill="x", expand=True)
 
         self.title_label = ctk.CTkLabel(
             left,
@@ -42,7 +101,7 @@ class SectionHeader(ctk.CTkFrame):
             text_color=TEXT,
             anchor="w",
             justify="left",
-            wraplength=320,
+            wraplength=CARD_TEXT_WIDTH,
         )
         self.title_label.pack(anchor="w", fill="x")
 
@@ -51,11 +110,11 @@ class SectionHeader(ctk.CTkFrame):
             self.subtitle_label = ctk.CTkLabel(
                 left,
                 text=subtitle,
-                font=("Helvetica", 11),
+                font=TINY,
                 text_color=SUBTEXT,
                 anchor="w",
                 justify="left",
-                wraplength=320,
+                wraplength=CARD_TEXT_WIDTH,
             )
             self.subtitle_label.pack(anchor="w", fill="x")
 
@@ -99,23 +158,23 @@ class StatusPill(ctk.CTkLabel):
 
             text=text.upper(),
 
-            height=28,
+            height=16,
 
-            corner_radius=14,
+            corner_radius=8,
 
             fg_color=color,
 
             text_color="white",
 
-            padx=10,
+            padx=5,
 
-            font=("Helvetica", 11, "bold"),
+            font=("Helvetica", 9, "bold"),
 
             anchor="center",
 
             justify="center",
 
-            wraplength=150,
+            wraplength=120,
 
         )
 
@@ -165,48 +224,37 @@ class MetricTile(ctk.CTkFrame):
 
             fg_color=CARD_INSET,
 
-            corner_radius=12
+            corner_radius=10
 
         )
 
         ctk.CTkLabel(
-
             self,
-
             text=label,
-
             text_color=SUBTEXT,
-
-            font=("Helvetica",11)
-
+            font=TINY,
+            anchor="center",
+            justify="center",
+            wraplength=120,
         ).pack(
-
-            pady=(10,0)
-
+            fill="x",
+            padx=4,
+            pady=(4, 0),
         )
 
         self.value = ctk.CTkLabel(
-
             self,
-
             text=value,
-
-            font=("Helvetica", 22, "bold"),
-
+            font=("Helvetica", 12, "bold"),
             text_color=color,
-
             anchor="center",
-
             justify="center",
-
-            wraplength=220,
-
+            wraplength=120,
         )
-
         self.value.pack(
-
-            pady=(0,10)
-
+            fill="x",
+            padx=4,
+            pady=(0, 4),
         )
 
     def set(self,text):
@@ -234,9 +282,9 @@ class MissionProgress(ctk.CTkProgressBar):
 
             fg_color=CARD_INSET,
 
-            height=12,
+            height=10,
 
-            corner_radius=6
+            corner_radius=5
 
         )
 
@@ -251,6 +299,11 @@ class MissionProgress(ctk.CTkProgressBar):
 # work, in that chronological order. The whole bar always
 # represents 100% of the activity's total logged time so far
 # (empty/gray track if nothing has been logged yet).
+#
+# Safe to redraw on <Configure>: drawing inside a canvas does
+# not change the canvas's own requested size, so this cannot
+# feed back into another resize event (unlike changing a
+# label's font, see CountdownLabel below).
 # ==========================================================
 
 class SegmentedProgressBar(tk.Canvas):
@@ -367,7 +420,7 @@ class ProgressRing(tk.Canvas):
 
         parent,
 
-        size=96,
+        size=70,
 
         color=GREEN
 
@@ -419,7 +472,7 @@ class ProgressRing(tk.Canvas):
 
             outline=DIVIDER,
 
-            width=8
+            width=6
 
         )
 
@@ -441,7 +494,7 @@ class ProgressRing(tk.Canvas):
 
             outline=self.color,
 
-            width=8
+            width=6
 
         )
 
@@ -455,67 +508,49 @@ class ProgressRing(tk.Canvas):
 
             fill=TEXT,
 
-            font=("Helvetica",15,"bold")
+            font=("Helvetica",11,"bold")
 
         )
 
 
 # ==========================================================
 # COUNTDOWN LABEL
+#
+# Font size is fixed at construction time from the known,
+# unchanging CARD_WIDTH - it is never recomputed from a live
+# widget measurement. That's a deliberate change from the
+# previous version: a <Configure>-driven font resize here
+# was the most likely source of the earlier feedback loop,
+# since changing a label's font changes its own requested
+# size, which can retrigger <Configure> on itself and its
+# container. With fixed-size card frames (grid_propagate
+# False) there is nothing to react to - the size is simply
+# right the first time.
 # ==========================================================
 
 class CountdownLabel(ctk.CTkLabel):
 
-    def __init__(self,parent):
+    def __init__(self, parent, font_size=18):
 
         super().__init__(
             parent,
             text="00:00:00",
-            font=("Helvetica", 30, "bold"),
+            font=("Helvetica", font_size, "bold"),
             text_color=TEXT,
             anchor="center",
             justify="center",
         )
 
-        self.bind(
-            "<Configure>",
-            self._fit_text,
-        )
+    def set(self, seconds):
 
-    def set(self,seconds):
+        hours = seconds // 3600
 
-        hours=seconds//3600
+        minutes = (seconds % 3600) // 60
 
-        minutes=(seconds%3600)//60
-
-        secs=seconds%60
+        secs = seconds % 60
 
         self.configure(
             text=f"{hours:02}:{minutes:02}:{secs:02}"
-        )
-
-        self._fit_text()
-
-    def _fit_text(self, event=None):
-
-        width = max(
-            120,
-            self.winfo_width() - 20,
-        )
-
-        # The normal timer remains large, but shrinks when its
-        # containing card becomes narrow instead of escaping it.
-        if width < 170:
-            size = 20
-        elif width < 230:
-            size = 24
-        elif width < 300:
-            size = 27
-        else:
-            size = 30
-
-        self.configure(
-            font=("Helvetica", size, "bold"),
         )
 
 
@@ -562,14 +597,14 @@ class MissionButton(ctk.CTkButton):
 
             command=command,
 
-            height=42,
+            height=22,
 
-            corner_radius=10,
+            corner_radius=8,
 
             fg_color=ACCENT,
 
             hover_color=ACCENT_DARK,
 
-            font=("Helvetica",14,"bold")
+            font=("Helvetica",8,"bold")
 
         )

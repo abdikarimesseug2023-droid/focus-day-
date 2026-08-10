@@ -70,5 +70,77 @@
                 "planned_seconds": 7200
             }
         ]
+    },
+    {
+        "day": "2026-08-09",
+        "football_prompted": true,
+        "completion_percent": 63,
+        "planned_seconds": 39600,
+        "completed_seconds": 24967,
+        "activities": [
+            {
+                "name": "Morning Planning",
+                "status": "missed",
+                "scheduled_seconds": 0,
+                "overtime_seconds": 0,
+                "recovery_seconds": 0,
+                "actual_seconds": 0,
+                "planned_seconds": 1200
+            },
+            {
+                "name": "Applications",
+                "status": "missed",
+                "scheduled_seconds": 0,
+                "overtime_seconds": 0,
+                "recovery_seconds": 0,
+                "actual_seconds": 0,
+                "planned_seconds": 7200
+            },
+            {
+                "name": "Lunch",
+                "status": "missed",
+                "scheduled_seconds": 0,
+                "overtime_seconds": 0,
+                "recovery_seconds": 0,
+                "actual_seconds": 0,
+                "planned_seconds": 2400
+            },
+            {
+                "name": "Literature Reading",
+                "status": "missed",
+                "scheduled_seconds": 0,
+                "overtime_seconds": 0,
+                "recovery_seconds": 0,
+                "actual_seconds": 0,
+                "planned_seconds": 7200
+            },
+            {
+                "name": "Class",
+                "status": "completed",
+                "scheduled_seconds": 7149,
+                "overtime_seconds": 17818,
+                "recovery_seconds": 0,
+                "actual_seconds": 24967,
+                "planned_seconds": 7200
+            },
+            {
+                "name": "Football",
+                "status": "missed",
+                "scheduled_seconds": 0,
+                "overtime_seconds": 0,
+                "recovery_seconds": 0,
+                "actual_seconds": 0,
+                "planned_seconds": 7200
+            },
+            {
+                "name": "Girlfriend",
+                "status": "missed",
+                "scheduled_seconds": 0,
+                "overtime_seconds": 0,
+                "recovery_seconds": 0,
+                "actual_seconds": 0,
+                "planned_seconds": 7200
+            }
+        ]
     }
 ]

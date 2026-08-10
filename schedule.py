@@ -25,6 +25,27 @@ schedule = [
 ]
 
 
+# Validate the immutable plan once at import time. Invalid or overlapping
+# blocks are developer errors and should fail clearly rather than creating
+# ambiguous current/next states at runtime.
+def _validate_schedule():
+    parsed = []
+    for start, end, name in schedule:
+        start_dt = datetime.strptime(start, "%H:%M")
+        end_dt = datetime.strptime(end, "%H:%M")
+        if end_dt <= start_dt:
+            raise ValueError(f"Invalid schedule block: {name} ({start}-{end})")
+        parsed.append((start_dt, end_dt, name))
+    parsed.sort(key=lambda item: item[0])
+    for previous, current in zip(parsed, parsed[1:]):
+        if current[0] < previous[1]:
+            raise ValueError(
+                f"Overlapping schedule blocks: {previous[2]} and {current[2]}"
+            )
+
+_validate_schedule()
+
+
 # --------------------------------------------------
 # Helpers
 # --------------------------------------------------

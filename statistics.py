@@ -21,28 +21,13 @@ def planned_seconds(activities):
 
 
 def completed_seconds(activities, elapsed):
-    """
-    Total work completed today.
-
-    Includes
-
-    - scheduled sessions
-    - overtime sessions
-    - recovery sessions
-    """
-
-    return sum(
-        elapsed(activity)
-        for activity in activities
-        if activity.status in {
-            "running",
-            "completed",
-            "recovered",
-            "missed",
-            "planned",
-            "skipped",
-        }
-    )
+    """Total actual work, including live time for a running activity."""
+    total = 0
+    for activity in activities:
+        if activity.status == "cancelled":
+            continue
+        total += max(0, int(elapsed(activity)))
+    return total
 
 
 def scheduled_seconds(activities):

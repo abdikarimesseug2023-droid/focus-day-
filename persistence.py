@@ -33,10 +33,11 @@ class JsonDayStore:
 
         try:
 
-            with open(self.path, "r") as file:
-                return json.load(file)
+            with open(self.path, "r", encoding="utf-8") as file:
+                data = json.load(file)
+            return data if isinstance(data, dict) else None
 
-        except Exception:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
 
             return None
 
@@ -80,10 +81,11 @@ class JsonDayStore:
 
         try:
 
-            with open(self.history_path, "r") as file:
-                return json.load(file)
+            with open(self.history_path, "r", encoding="utf-8") as file:
+                data = json.load(file)
+            return data if isinstance(data, list) else []
 
-        except Exception:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
 
             return []
 
@@ -133,7 +135,7 @@ class JsonDayStore:
 
         try:
 
-            with os.fdopen(fd, "w") as file:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
 
                 json.dump(
                     payload,
